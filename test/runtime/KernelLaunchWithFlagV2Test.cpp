@@ -44,7 +44,7 @@ inline void MockKernelLaunchPre(void)
     MOCKER(Notify).stubs().will(returnValue(0));
     MOCKER(IsSanitizer).stubs().will(returnValue(true));
     vector<uint8_t> mockData(10);
-    MOCKER(__sanitizer_init).stubs().will(returnValue(mockData.data()));
+    MOCKER(InitSanitizerLaunch).stubs().will(returnValue(mockData.data()));
     MOCKER(&BBCountDumper::GetMemSize).stubs().will(returnValue(uint64_t(1)));
     MOCKER_CPP(&BBCountDumper::Replace, bool(BBCountDumper::*)(const StubFunc**, uint64_t, const std::string&))
         .stubs()

@@ -62,6 +62,7 @@ public:
     void *const GetArgs() const { return args_; };
 
     uint32_t GetArgsSize() const { return argsSize_; }
+    size_t GetUserArgsSize() const override { return argsSize_; }
 
     const std::vector<aclrtPlaceHolderInfo> &GetPlaceholderInfo() const { return placeHolderArray_;}
 

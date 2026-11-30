@@ -92,15 +92,10 @@ bool HijackedFuncOfAclrtLaunchSIMTKernelWithArgsArrayImpl::InitParam(
         return false;
     }
     blockNum_ = gridDim.x * gridDim.y * gridDim.z;
-    launchCtx_ = LaunchManager::Local().CreateContext(funcHandle_, blockNum_, stream, cfg, argsCtx_);
+    launchCtx_ = LaunchManager::Local().CreateContext(funcHandle_, blockNum_, stream, cfg, argsCtx_, dynUbufSize_);
     if (launchCtx_ == nullptr) {
         DEBUG_LOG("Create launch context failed");
         return false;
-    }
-    if (IsSanitizer()) {
-        // SIMT launch 接口的 dynUbufSize 参数优先级高于从 cfg/args 解析的 localMemorySize，
-        // sanitizer 检测需要以此为准
-        LaunchManager::Local().SetSimtUbDynamicSize(dynUbufSize_);
     }
     funcCtx_ = launchCtx_->GetFuncContext();
     regId_ = funcCtx_->GetRegisterContext()->GetRegisterId();
@@ -188,7 +183,7 @@ void HijackedFuncOfAclrtLaunchSIMTKernelWithArgsArrayImpl::SanitizerPre()
     }
     ReportOpMallocInfo(launchInfo, opMemInfo);
 
-    memInfo_ = __sanitizer_init(blockNum_);
+    memInfo_ = InitSanitizerLaunch(blockNum_, &launchCtx_->GetRecordParams());
     if (memInfo_ == nullptr) {
         return;
     }
@@ -348,10 +343,10 @@ void HijackedFuncOfAclrtLaunchSIMTKernelWithArgsArrayImpl::SanitizerPost()
 
         if (!funcCtx_->isAiCpu) {
             auto startPC = funcCtx_->GetStartPC();
-            __sanitizer_finalize(memInfo_, blockNum_);
+            FinalizeSanitizerLaunch(memInfo_, blockNum_, &launchCtx_->GetRecordParams());
             ReportSectionsFree(startPC, sections_);
         } else {
-            __sanitizer_finalize(memInfo_, blockNum_);
+            FinalizeSanitizerLaunch(memInfo_, blockNum_, &launchCtx_->GetRecordParams());
         }
 
         ReportOpFreeInfo(LaunchManager::Local().GetCurrentMemInfo());

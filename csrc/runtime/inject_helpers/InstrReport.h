@@ -31,6 +31,9 @@ uint8_t *__sanitizer_init(uint64_t blockDim);
 void __sanitizer_finalize(uint8_t *memInfo, uint64_t blockDim);
 } // extern "C"
 
+uint8_t *InitSanitizerLaunch(uint64_t blockDim, const LaunchRecordParams *params);
+void FinalizeSanitizerLaunch(uint8_t *memInfo, uint64_t blockDim, const LaunchRecordParams *params);
+
 /**
  * @brief 获取最后一次 launch 的算子对应的架构类型
  */

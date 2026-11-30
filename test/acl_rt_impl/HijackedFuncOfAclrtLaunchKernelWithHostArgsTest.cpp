@@ -125,7 +125,7 @@ protected:
         MOCKER(&ReportSectionsMalloc).stubs();
         GetSectionHeadersVecFn getSectionHeadersFn = &GetSectionHeaders;
         MOCKER(getSectionHeadersFn).stubs().will(invoke(GetSectionHeadersWithArgSizeStub));
-        MOCKER(__sanitizer_init).stubs().will(returnValue(initOk ? &g_memInfo[0] : nullptr));
+        MOCKER(InitSanitizerLaunch).stubs().will(returnValue(initOk ? &g_memInfo[0] : nullptr));
         // Pre 提前返回时也要成对回收已上报的内存，这里用间谍桩统计回收次数
         using SectionsFreeFn = void (*)(uint64_t, const std::vector<Elf64_Shdr> &);
         SectionsFreeFn sectionsFreeFn = &ReportSectionsFree;

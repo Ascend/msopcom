@@ -178,20 +178,36 @@ void ReportKernelSummary(LaunchContextSP launchCtx)
     LocalDevice::Local().Notify(Serialize(head, kernelSummary));
 }
 
-uint8_t *__sanitizer_init(uint64_t blockDim)
-{
+uint8_t *__sanitizer_init(uint64_t blockDim) { return InitSanitizerLaunch(blockDim, nullptr); }
+
+uint8_t *InitSanitizerLaunch(uint64_t blockDim, const LaunchRecordParams *params) {
     if (!CheckBlockDimValid(blockDim)) {
         return nullptr;
     }
-    SanitizerLaunchInit launchInit;
+    auto launchInit = params ? SanitizerLaunchInit(*params) : SanitizerLaunchInit();
     launchInit.Init(blockDim);
     return launchInit.Process();
 }
 
-void __sanitizer_finalize(uint8_t *memInfo, uint64_t blockDim)
-{
-    if (!DevMemManager::Instance().IsMemoryInit() || !CheckBlockDimValid(blockDim) || memInfo == nullptr) { return; }
+void __sanitizer_finalize(uint8_t *memInfo, uint64_t blockDim) { FinalizeSanitizerLaunch(memInfo, blockDim, nullptr); }
+
+void FinalizeSanitizerLaunch(uint8_t *memInfo, uint64_t blockDim, const LaunchRecordParams *params) {
+    const char *skipReason = nullptr;
+    if (!DevMemManager::Instance().IsMemoryInit()) {
+        skipReason = "record buffer not initialized";
+    } else if (!CheckBlockDimValid(blockDim)) {
+        skipReason = "invalid block dimension";
+    } else if (memInfo == nullptr) {
+        skipReason = "null record buffer";
+    }
+    if (skipReason != nullptr) {
+        if (params != nullptr) {
+            DEBUG_LOG("para base: device=%d launch=%llu finalize skipped: %s", params->deviceId,
+                static_cast<unsigned long long>(params->launchId), skipReason);
+        }
+        return;
+    }
     SanitizerLaunchFinalize launchFinalize;
     launchFinalize.Init(memInfo, blockDim);
-    launchFinalize.Process();
+    launchFinalize.Process(params);
 }

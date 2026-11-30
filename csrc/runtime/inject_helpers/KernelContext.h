@@ -393,19 +393,6 @@ public:
     /// 解析二级指针地址信息，index表示位于args中的第几个入参
     void ParseSecondPtrAddrs(const rtArgsEx_t &argsInfo, OpMemInfo &opMemInfo, uint32_t index) const;
 
-    /// 设置算子的argsSize
-    void SetArgsSize(uint32_t argSize) { argsSize_ = argSize; }
-    /// 获取算子的argsSize
-    uint32_t GetArgsSize() const { return argsSize_; }
-
-    /// 设置算子的argsSize
-    void SetKernelParamNum(uint32_t kernelParamNum) { kernelParamNum_ = kernelParamNum; }
-    /// 获取算子的argsSize
-    uint32_t GetKernelParamNum() const { return kernelParamNum_; }
-
-    void SetSimtUbDynamicSize(uint32_t simtUbDynamicSize) { simtUbDynamicSize_ = simtUbDynamicSize; }
-    uint32_t GetSimtUbDynamicSize() const { return simtUbDynamicSize_; }
-
 private:
     // 根据 stubFunc 查询 pcStart 地址
     bool GetPcStartAddr(StubFuncPtr stubFunc, uint64_t &pcStartAddr);
@@ -420,9 +407,6 @@ private:
         hdlToRegId_.clear();
         ClearArgsInfo();
         deviceContextMap_.clear();
-        argsSize_ = 0;
-        kernelParamNum_ = 0;
-        simtUbDynamicSize_ = 0;
     }
 
     std::vector<void *> tempHostMemory_;
@@ -432,9 +416,6 @@ private:
     std::unordered_map<const KernelHandle*, uint64_t> hdlToRegId_;
     mutable std::mutex mtx_;
     mutable std::unordered_map<int32_t, DeviceContext> deviceContextMap_;
-    uint32_t argsSize_{};
-    uint32_t kernelParamNum_{};
-    uint32_t simtUbDynamicSize_{};
     bool hasSimt_{false};
 };
 

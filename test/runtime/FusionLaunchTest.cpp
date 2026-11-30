@@ -103,9 +103,6 @@ std::vector<std::string> processingStages;
 void ExpectRestoredContext()
 {
     auto &context = KernelContext::Instance();
-    EXPECT_EQ(context.GetArgsSize(), 88);
-    EXPECT_EQ(context.GetKernelParamNum(), 11);
-    EXPECT_EQ(context.GetSimtUbDynamicSize(), 123);
     EXPECT_EQ(context.GetOpMemInfo().tilingParamsNo, 0);
 }
 bool failInit;
@@ -185,10 +182,17 @@ void MallocInfo(const rtArgsEx_t *args, KernelContext::OpMemInfo &info)
     EXPECT_EQ(args->tilingDataOffset, 63);
     std::memcpy(&observedTiling, static_cast<uint8_t *>(args->args) + args->tilingAddrOffset, sizeof(observedTiling));
 }
-uint8_t *Init(uint64_t blockDim)
-{
+uint8_t *Init(uint64_t blockDim, const LaunchRecordParams *params) {
     EXPECT_EQ(blockDim, 4);
-    EXPECT_EQ(KernelContext::Instance().GetSimtUbDynamicSize(), expectedDynUbufSize);
+    if (params == nullptr) {
+        ADD_FAILURE() << "fusion launch must supply its record parameters";
+        return nullptr;
+    }
+    EXPECT_EQ(params->argsSize, 40U);
+    EXPECT_EQ(params->kernelParamNum, 5U);
+    EXPECT_EQ(params->simtUbDynamicSize, expectedDynUbufSize);
+    EXPECT_EQ(params->deviceId, 755);
+    EXPECT_EQ(params->launchId, KernelContext::Instance().GetLaunchId());
     return failInit ? nullptr : record;
 }
 aclError Device(int32_t *device)
@@ -477,7 +481,7 @@ protected:
         MOCKER(&KernelContext::ParseMetaDataFromBinary).stubs().will(invoke(Parse));
         MOCKER(SkipSanitizer).stubs().will(invoke(+[](const std::string &) { return skipKernel; }));
         MOCKER(RunDBITask, bool (*)(void **, uint64_t)).stubs().will(invoke(Dbi));
-        MOCKER(__sanitizer_init).stubs().will(invoke(Init));
+        MOCKER(InitSanitizerLaunch).stubs().will(invoke(Init));
         MOCKER(ReportKernelSummary, void (*)(uint64_t)).stubs();
         MOCKER(ReportOpMallocInfo, void (*)(const rtArgsEx_t *, KernelContext::OpMemInfo &))
             .stubs()
@@ -491,9 +495,6 @@ protected:
         LaunchManager::GetOrCreateStreamInfo(reinterpret_cast<void *>(0xcc002)).binded = savedBound;
         KernelContext::Instance().Reset();
         EXPECT_FALSE(KernelContext::Instance().CheckHdlVaild(reinterpret_cast<void *>(0xcc001)));
-        EXPECT_EQ(KernelContext::Instance().GetArgsSize(), 0);
-        EXPECT_EQ(KernelContext::Instance().GetKernelParamNum(), 0);
-        EXPECT_EQ(KernelContext::Instance().GetSimtUbDynamicSize(), 0);
         DevMemManager::Instance().SetMemoryInitFlag(false);
         GlobalMockObject::verify();
     }
@@ -507,7 +508,7 @@ protected:
 TEST_F(FusionLaunch, SubmitsOneCompleteFusionAndUsesRuntimeRefilledTiling)
 {
     MOCKER(SyncStreamWithInterrupt).expects(once()).will(returnValue(ACL_SUCCESS));
-    MOCKER(__sanitizer_finalize).expects(once());
+    MOCKER(FinalizeSanitizerLaunch).expects(once());
     MOCKER(&DevMemManager::Free).expects(once());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_EQ(calls, 1);
@@ -522,21 +523,19 @@ TEST_F(FusionLaunch, SubmitsOneCompleteFusionAndUsesRuntimeRefilledTiling)
 TEST_F(FusionLaunch, InitializesRecordWithCurrentDynamicUbInsteadOfPreviousContext)
 {
     MOCKER(SyncStreamWithInterrupt).expects(exactly(3)).will(returnValue(ACL_SUCCESS));
-    MOCKER(__sanitizer_finalize).expects(exactly(3));
+    MOCKER(FinalizeSanitizerLaunch).expects(exactly(3));
     MOCKER(&DevMemManager::Free).expects(exactly(3));
     rtLaunchAttribute_t attrs[3]{input.attrs[0], input.attrs[1], {}};
     attrs[2].id = RT_LAUNCH_ATTRIBUTE_DYN_UBUF_SIZE;
     input.config.attrs = attrs;
     input.config.numAttrs = 3;
     for (uint32_t size : {16385U, 0U}) {
-        KernelContext::Instance().SetSimtUbDynamicSize(32768);
         expectedDynUbufSize = size;
         attrs[2].value.dynUBufSize = size;
         ASSERT_EQ(Run(), RT_ERROR_NONE);
         EXPECT_EQ(attrs[2].value.dynUBufSize, size);
     }
     input.config.numAttrs = 2;
-    KernelContext::Instance().SetSimtUbDynamicSize(32768);
     expectedDynUbufSize = 0;
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_EQ(calls, 3);
@@ -546,7 +545,7 @@ TEST_F(FusionLaunch, PreservesLaunchMetadataWhenSharedContextIsClearedDuringDbi)
 {
     clearMetadataDuringDbi = true;
     MOCKER(SyncStreamWithInterrupt).expects(once()).will(returnValue(ACL_SUCCESS));
-    MOCKER(__sanitizer_finalize).expects(once());
+    MOCKER(FinalizeSanitizerLaunch).expects(once());
     MOCKER(&DevMemManager::Free).expects(once());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_EQ(observedTiling, 0xabc000);
@@ -557,7 +556,7 @@ TEST_F(FusionLaunch, FailedInstrumentationForwardsOriginalEvenIfDbiChangedHandle
 {
     failDbi = true;
     expectInstrumented = false;
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     MOCKER(SyncStreamWithInterrupt).expects(never());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_EQ(calls, 1);
@@ -567,7 +566,7 @@ TEST_F(FusionLaunch, LaunchErrorStillProcessesRecordsAndPreservesLaunchResult)
 {
     launchResult = RT_ERROR_INVALID_VALUE;
     MOCKER(SyncStreamWithInterrupt).expects(once()).will(returnValue(ACL_SUCCESS));
-    MOCKER(__sanitizer_finalize).expects(once());
+    MOCKER(FinalizeSanitizerLaunch).expects(once());
     MOCKER(&DevMemManager::Free).expects(once());
     MOCKER(ExitAfterProcess).expects(once());
     EXPECT_EQ(Run(), launchResult);
@@ -578,7 +577,7 @@ TEST_F(FusionLaunch, LaunchErrorStillProcessesRecordsAndPreservesLaunchResult)
 TEST_F(FusionLaunch, FailedSyncPreservesLaunchResultAndProcessesRecords)
 {
     MOCKER(SyncStreamWithInterrupt).expects(once()).will(returnValue(ACL_ERROR_INTERNAL_ERROR));
-    MOCKER(__sanitizer_finalize).expects(once());
+    MOCKER(FinalizeSanitizerLaunch).expects(once());
     MOCKER(&DevMemManager::Free).expects(once());
     MOCKER(ExitAfterProcess).expects(once());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
@@ -590,7 +589,7 @@ TEST_F(FusionLaunch, FailedLaunchAndSyncStillProcessRecordsAndPreserveLaunchErro
 {
     launchResult = RT_ERROR_INVALID_VALUE;
     MOCKER(SyncStreamWithInterrupt).expects(once()).will(returnValue(ACL_ERROR_INTERNAL_ERROR));
-    MOCKER(__sanitizer_finalize).expects(once());
+    MOCKER(FinalizeSanitizerLaunch).expects(once());
     MOCKER(&DevMemManager::Free).expects(once());
     MOCKER(ExitAfterProcess).expects(once());
     EXPECT_EQ(Run(), launchResult);
@@ -627,7 +626,7 @@ TEST_F(FusionLaunch, FailedRecordInitializationForwardsOriginal)
 {
     failInit = true;
     expectInstrumented = false;
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     MOCKER(SyncStreamWithInterrupt).expects(never());
     MOCKER(&DevMemManager::Free).expects(once());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
@@ -638,7 +637,7 @@ TEST_F(FusionLaunch, UnknownBinaryForwardsOriginal)
 {
     input.tasks.subTask[0].task.aicoreInfo.hdl = reinterpret_cast<void *>(0xcc005);
     expectInstrumented = false;
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     MOCKER(SyncStreamWithInterrupt).expects(never());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_EQ(calls, 1);
@@ -707,15 +706,10 @@ TEST(FusionArgs, RejectsInvalidConfigAndAttributes)
     EXPECT_FALSE(launch.Init(&input.tasks, &input.args));
 }
 
-TEST_F(FusionLaunch, RestoresContextBeforeForwardAtEachPreparationFailure)
-{
-    auto &context = KernelContext::Instance();
-    context.SetArgsSize(88);
-    context.SetKernelParamNum(11);
-    context.SetSimtUbDynamicSize(123);
+TEST_F(FusionLaunch, RestoresContextBeforeForwardAtEachPreparationFailure) {
     expectInstrumented = false;
     expectRestoredContext = true;
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     MOCKER(SyncStreamWithInterrupt).expects(never());
     metadataTilingParam = 1;
     EXPECT_EQ(Run(), RT_ERROR_NONE);
@@ -746,14 +740,9 @@ TEST_F(FusionLaunch, RestoresTemporaryDbiConfigAfterFailedInstrumentation)
     dbi.argsSize_ = saved;
 }
 
-TEST_F(FusionLaunch, CleansRecordsAndContextBeforeExitProcessing)
-{
-    auto &context = KernelContext::Instance();
-    context.SetArgsSize(88);
-    context.SetKernelParamNum(11);
-    context.SetSimtUbDynamicSize(123);
+TEST_F(FusionLaunch, CleansRecordsAndContextBeforeExitProcessing) {
     MOCKER(SyncStreamWithInterrupt).expects(once()).will(returnValue(ACL_SUCCESS));
-    MOCKER(__sanitizer_finalize).expects(once());
+    MOCKER(FinalizeSanitizerLaunch).expects(once());
     MOCKER(&DevMemManager::Free).expects(once());
     cleanupParts = 0;
     MOCKER(ReportSectionsFree).expects(once()).will(invoke(
@@ -769,19 +758,14 @@ TEST_F(FusionLaunch, CleansRecordsAndContextBeforeExitProcessing)
     EXPECT_EQ(Run(), RT_ERROR_NONE);
 }
 
-TEST_F(FusionLaunch, FailedRecordAppendResetsInitFlagAndForwardsWithRestoredContext)
-{
-    auto &context = KernelContext::Instance();
-    context.SetArgsSize(88);
-    context.SetKernelParamNum(11);
-    context.SetSimtUbDynamicSize(123);
+TEST_F(FusionLaunch, FailedRecordAppendResetsInitFlagAndForwardsWithRestoredContext) {
     expectInstrumented = false;
     expectRestoredContext = true;
     DevMemManager::Instance().SetMemoryInitFlag(true);
     MOCKER(&FusionLaunchArgs::AppendRecord).expects(once()).will(returnValue(false));
     MOCKER(&DevMemManager::Free).expects(once());
     MOCKER(SyncStreamWithInterrupt).expects(never());
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_FALSE(DevMemManager::Instance().IsMemoryInit());
     EXPECT_EQ(guardFills, 0);
@@ -797,11 +781,16 @@ TEST_F(FusionLaunch, ProcessesRecordsInOrderForSuccessAndFailure)
         processingStages.push_back("sync");
         return calls % 2 == 0 ? ACL_ERROR_INTERNAL_ERROR : ACL_SUCCESS;
     }));
-    MOCKER(__sanitizer_finalize).expects(exactly(4)).will(invoke(+[](uint8_t *ptr, uint64_t blockDim) {
-        EXPECT_EQ(ptr, record);
-        EXPECT_EQ(blockDim, 4);
-        processingStages.push_back("finalize");
-    }));
+    MOCKER(FinalizeSanitizerLaunch)
+        .expects(exactly(4))
+        .will(invoke(+[](uint8_t *ptr, uint64_t blockDim, const LaunchRecordParams *params) {
+            EXPECT_EQ(ptr, record);
+            EXPECT_EQ(blockDim, 4);
+            ASSERT_NE(params, nullptr);
+            EXPECT_EQ(params->argsSize, 40U);
+            EXPECT_EQ(params->deviceId, 755);
+            processingStages.push_back("finalize");
+        }));
     MOCKER(&DevMemManager::Free).expects(exactly(4)).will(invoke(+[](DevMemManager *) {
         processingStages.push_back("free");
     }));
@@ -822,7 +811,7 @@ TEST_F(FusionLaunch, RestoresTemporaryDbiConfigAfterSuccessfulInstrumentation)
     const auto saved = dbi.argsSize_;
     dbi.argsSize_ = 712;
     MOCKER(SyncStreamWithInterrupt).expects(once()).will(returnValue(ACL_SUCCESS));
-    MOCKER(__sanitizer_finalize).expects(once());
+    MOCKER(FinalizeSanitizerLaunch).expects(once());
     MOCKER(&DevMemManager::Free).expects(once());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_EQ(dbi.argsSize_, 712);
@@ -835,9 +824,9 @@ TEST_F(FusionLaunch, UnsupportedModeChipAndStaticBinaryForwardOriginal)
 {
     expectInstrumented = false;
     launchResult = RT_ERROR_INVALID_VALUE;
-    MOCKER(__sanitizer_init).expects(never());
+    MOCKER(InitSanitizerLaunch).expects(never());
     MOCKER(SyncStreamWithInterrupt).expects(never());
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     sanitizerEnabled = false;
     EXPECT_EQ(Run(), launchResult);
     sanitizerEnabled = true;
@@ -855,9 +844,9 @@ TEST_F(FusionLaunch, UnsupportedModeChipAndStaticBinaryForwardOriginal)
 TEST_F(FusionLaunch, InvalidMetadataAndSkippedKernelForwardBeforeInstrumentation)
 {
     expectInstrumented = false;
-    MOCKER(__sanitizer_init).expects(never());
+    MOCKER(InitSanitizerLaunch).expects(never());
     MOCKER(SyncStreamWithInterrupt).expects(never());
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     metadataSkipNum = 6;
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     metadataSkipNum = 3;
@@ -880,9 +869,9 @@ TEST_F(FusionLaunch, MissingLaunchEventAfterInstrumentationForwardsOriginal)
 {
     expectInstrumented = false;
     MOCKER(&KernelContext::GetLaunchEvent).stubs().will(returnValue(false));
-    MOCKER(__sanitizer_init).expects(never());
+    MOCKER(InitSanitizerLaunch).expects(never());
     MOCKER(SyncStreamWithInterrupt).expects(never());
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_EQ(calls, 1);
     EXPECT_EQ(dbiCalls, 1);
@@ -891,9 +880,9 @@ TEST_F(FusionLaunch, MissingLaunchEventAfterInstrumentationForwardsOriginal)
 TEST_F(FusionLaunch, MissingInstrumentedBinaryOrSectionsForwardsBeforeRecordAllocation)
 {
     expectInstrumented = false;
-    MOCKER(__sanitizer_init).expects(never());
+    MOCKER(InitSanitizerLaunch).expects(never());
     MOCKER(SyncStreamWithInterrupt).expects(never());
-    MOCKER(__sanitizer_finalize).expects(never());
+    MOCKER(FinalizeSanitizerLaunch).expects(never());
     publishDbiBinary = false;
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     publishDbiBinary = true;

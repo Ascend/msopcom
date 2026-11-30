@@ -28,6 +28,7 @@
 #include "FuncContext.h"
 #include "ArgsContext.h"
 #include "KernelReplacement.h"
+#include "LaunchRecordParams.h"
 
 bool DumpConfig(const std::string &outputDir, const DumperContext &config);
 
@@ -37,17 +38,20 @@ struct LaunchParam {
     bool isSink;
     uint64_t launchId;
     aclrtLaunchKernelCfg *cfg;
+    LaunchRecordParams recordParams;
 };
 
 class LaunchContext {
 public:
-    LaunchContext(const FuncContextSP &funcCtx, const ArgsContextSP &argsCtx, const LaunchParam &param) : funcCtx_(funcCtx), argsCtx_(argsCtx), param_(param), dbiFuncCtx_{} {}
+    LaunchContext(const FuncContextSP &funcCtx, const ArgsContextSP &argsCtx, const LaunchParam &param)
+        : funcCtx_(funcCtx), argsCtx_(argsCtx), param_(param), dbiFuncCtx_{} {}
 
     bool Save(const std::string &outputPath) const;
 
     FuncContextSP GetFuncContext() const { return funcCtx_; }
 
     ArgsContextSP GetArgsContext() const { return argsCtx_; }
+    const LaunchRecordParams &GetRecordParams() const { return param_.recordParams; }
 
     uint64_t GetLaunchId() const { return param_.launchId; }
 

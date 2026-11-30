@@ -14,13 +14,13 @@
  * See the Mulan PSL v2 for more details.
  * ------------------------------------------------------------------------- */
 
- 
 #include <gtest/gtest.h>
 #include <cstdlib>
 #include <vector>
 
 #include "mockcpp/mockcpp.hpp"
 #include "ContextMockHelper.h"
+#include "core/FuncSelector.h"
 
 using namespace std;
 
@@ -35,4 +35,33 @@ TEST_F(LaunchManagerTest, mock_valid_input_then_create_aclrt_launch_context_expe
 
     auto ctx = LaunchManager::Local().GetLastContext();
     ASSERT_EQ(expect, ctx);
+}
+
+TEST_F(LaunchManagerTest, RetainsArgsSizeAndDynamicUbForEachLaunchOnTheSameDevice) {
+    MOCKER(IsSanitizer).stubs().will(returnValue(true));
+    uint64_t firstArgs[14]{};
+    uint64_t secondArgs[8]{};
+    auto firstArgsContext = ArgsManager::Instance().CreateContext(firstArgs, sizeof(firstArgs), false);
+    auto secondArgsContext = ArgsManager::Instance().CreateContext(secondArgs, sizeof(secondArgs), false);
+    auto &manager = LaunchManager::Local();
+    aclrtStream stream = &placeholder_;
+    aclrtLaunchKernelAttr attr{};
+    attr.value.localMemorySize = 129;
+    aclrtLaunchKernelCfg cfg{};
+    cfg.attrs = &attr;
+    cfg.numAttrs = 1;
+    auto first = manager.CreateContext(funcHandle_, 1, stream, &cfg, firstArgsContext);
+    auto second = manager.CreateContext(funcHandle_, 1, stream, &cfg, secondArgsContext, 0);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    ASSERT_EQ(manager.GetLastContext(), second);
+
+    const auto &firstParams = first->GetRecordParams();
+    const auto &secondParams = second->GetRecordParams();
+    EXPECT_EQ(firstParams.deviceId, secondParams.deviceId);
+    EXPECT_NE(firstParams.launchId, secondParams.launchId);
+    EXPECT_EQ(firstParams.argsSize, 112U);
+    EXPECT_EQ(firstParams.simtUbDynamicSize, 129U);
+    EXPECT_EQ(secondParams.argsSize, 64U);
+    EXPECT_EQ(secondParams.simtUbDynamicSize, 0U);
 }

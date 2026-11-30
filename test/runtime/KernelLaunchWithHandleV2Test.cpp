@@ -43,7 +43,7 @@ inline void MockKernelLaunchPre(void)
     MOCKER(IsSanitizer).stubs().will(returnValue(true));
     MOCKER(IsOpProf).stubs().will(returnValue(true));
     vector<uint8_t> mockData(10);
-    MOCKER(__sanitizer_init).stubs().will(returnValue(mockData.data()));
+    MOCKER(InitSanitizerLaunch).stubs().will(returnValue(mockData.data()));
     MOCKER(&BBCountDumper::GetMemSize).stubs().will(returnValue(uint64_t(1)));
     MOCKER(rtStreamSynchronizeOrigin).stubs().will(returnValue(RT_ERROR_NONE));
     AddLaunchEventFuncPtr0 funcPtr0 = &KernelContext::AddLaunchEvent;

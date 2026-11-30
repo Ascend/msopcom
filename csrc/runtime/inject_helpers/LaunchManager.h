@@ -50,6 +50,8 @@ public:
 
     LaunchContextSP CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
                                    aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext);
+    LaunchContextSP CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
+        aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext, uint32_t simtUbDynamicSize);
     LaunchContextSP GetContext(uint64_t launchId) const;
 
     LaunchContextSP GetLastContext() const;
@@ -63,28 +65,24 @@ public:
 
     void ArchiveMemInfo() { memInfoHistory_.push_back(memInfo_); }
 
-    void SetSimtUbDynamicSize(uint32_t simtUbDynamicSize) { simtUbDynamicSize_ = simtUbDynamicSize; }
-
-    uint32_t GetSimtUbDynamicSize() const { return simtUbDynamicSize_; }
-
 #if defined (__BUILD_TESTS__)
     void Clear()
     {
+        std::lock_guard<std::mutex> lock(contextsMutex_);
         contexts_.clear();
         streamInfos_.clear();
         memInfo_.Clear();
         memInfoHistory_.clear();
-        simtUbDynamicSize_ = 0;
     }
 #endif
 private:
+    mutable std::mutex contextsMutex_;
     std::vector<LaunchContextSP> contexts_;
     // 由于类本身是非全局单例，全局资源需要static修饰
     static std::unordered_map<aclrtStream, StreamInfo> streamInfos_;
     // 这里的信息有部分依赖kernelName去解析meta段以及需要每张卡一个，所以放这里合适
     OpMemInfo memInfo_;
     std::vector<OpMemInfo> memInfoHistory_;
-    uint32_t simtUbDynamicSize_{};
 };
 
 #endif // __LAUNCH_MANAGER_H__
