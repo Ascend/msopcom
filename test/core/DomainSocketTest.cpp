@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
 #include <memory>
@@ -371,7 +372,21 @@ namespace {
 std::string capturedWrite;
 size_t writeLimit = 0;
 int writeFailure = 0;
-ssize_t CaptureShortWrite(int, const void *buffer, size_t size) {
+int fdSendAttempts = 0;
+
+ssize_t InterruptThenSendFdPrefix(int socket, const msghdr *message, int flags) {
+    if (++fdSendAttempts == 1) {
+        errno = EINTR;
+        return -1;
+    }
+    iovec io = message->msg_iov[0];
+    io.iov_len = 3;
+    msghdr prefix = *message;
+    prefix.msg_iov = &io;
+    return syscall(SYS_sendmsg, socket, &prefix, flags);
+}
+
+ssize_t CaptureShortWrite(int, const void *buffer, size_t size, int) {
     if (writeFailure != 0 && capturedWrite.size() >= writeLimit) {
         errno = writeFailure;
         return -1;
@@ -399,13 +414,20 @@ TEST(DomainSocket, short_write_and_interruption_preserve_exact_sent_prefix) {
             capturedWrite.clear();
             writeLimit = boundary;
             writeFailure = failure;
-            MOCKER(&write).stubs().will(invoke(CaptureShortWrite));
+            MOCKER(&send).stubs().will(invoke(CaptureShortWrite));
             size_t sent = 0;
             const bool success = client.Write(message, sent);
             GlobalMockObject::verify();
             EXPECT_EQ(success, failure == 0);
             EXPECT_EQ(sent, failure == 0 ? message.size() : boundary);
             EXPECT_EQ(capturedWrite, message.substr(0, sent));
+            if (failure != 0) {
+                // A failed ordinary write must not shut down either direction.
+                ASSERT_EQ(send(pair[1], "x", 1, MSG_NOSIGNAL), 1);
+                char byte = 0;
+                EXPECT_EQ(recv(pair[0], &byte, 1, MSG_DONTWAIT), 1);
+                EXPECT_EQ(byte, 'x');
+            }
             close(pair[1]);
         }
     }
@@ -424,8 +446,14 @@ TEST(DomainSocket, binary_fd_survives_fragmented_receive) {
     ASSERT_EQ(fflush(file), 0);
     const std::string message = "ordered-binary-header";
     size_t sent = 0;
-    ASSERT_TRUE(client.WriteWithFd(message, fileno(file), sent));
+    fdSendAttempts = 0;
+    MOCKER(&sendmsg).stubs().will(invoke(InterruptThenSendFdPrefix));
+    const bool complete = client.WriteWithFd(message, fileno(file), sent);
+    GlobalMockObject::verify();
+    ASSERT_TRUE(complete);
+    EXPECT_EQ(fdSendAttempts, 2);
     ASSERT_EQ(sent, message.size());
+    ASSERT_TRUE(client.Write("next", sent));
     char first = 0;
     iovec io{&first, 1};
     alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
@@ -448,7 +476,41 @@ TEST(DomainSocket, binary_fd_survives_fragmented_receive) {
     std::string rest(message.size() - 1, '\0');
     ASSERT_EQ(recv(pair[1], &rest[0], rest.size(), MSG_WAITALL), rest.size());
     EXPECT_EQ(std::string(1, first) + rest, message);
+    char next[4]{};
+    ASSERT_EQ(recv(pair[1], next, sizeof(next), MSG_DONTWAIT), sizeof(next));
+    EXPECT_EQ(std::string(next, sizeof(next)), "next");
     EXPECT_NE(fcntl(receivedFd, F_GETFD) & FD_CLOEXEC, 0);
     close(receivedFd);
     close(pair[1]);
+}
+
+TEST(DomainSocket, fd_metadata_send_retries_short_writes_and_shuts_down_on_failure) {
+    const std::string message = "kernel-binary-fd-header";
+    for (int failure : {0, EPIPE}) {
+        int pair[2];
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        DomainSocketClient client("unused");
+        client.sfd_ = pair[0];
+        FILE *file = std::tmpfile();
+        ASSERT_NE(file, nullptr);
+        capturedWrite.clear();
+        writeLimit = 7;
+        writeFailure = failure;
+        MOCKER(&sendmsg).stubs().will(returnValue(ssize_t{1}));
+        MOCKER(&send).stubs().will(invoke(CaptureShortWrite));
+        size_t sent = 0;
+        const bool success = client.WriteWithFd(message, fileno(file), sent);
+        GlobalMockObject::verify();
+        EXPECT_EQ(success, failure == 0);
+        EXPECT_EQ(sent, failure == 0 ? message.size() : writeLimit + 1);
+        EXPECT_EQ(capturedWrite, message.substr(1, sent - 1));
+        if (failure != 0) {
+            EXPECT_FALSE(client.Write("next", sent));
+            EXPECT_EQ(sent, 0U);
+            char byte = 0;
+            EXPECT_EQ(recv(pair[1], &byte, 1, MSG_DONTWAIT), 0);
+        }
+        fclose(file);
+        close(pair[1]);
+    }
 }

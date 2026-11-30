@@ -84,9 +84,12 @@ bool CollectKernelSymbols(const char *data, uint64_t length, const Elf64_Shdr &s
         const std::size_t nameBytes = static_cast<std::size_t>(strtab.sh_size - sym.st_name);
         const unsigned char bind = ELF64_ST_BIND(sym.st_info);
         if (bind == STB_GLOBAL && ELF64_ST_TYPE(sym.st_info) == STT_FUNC) {
+            const char *nameEnd = std::find(name, name + nameBytes, '\0');
+            if (nameEnd == name + nameBytes) {
+                continue;
+            }
             out.offsets.push_back(sym.st_value);
-            const std::size_t nameLen = static_cast<std::size_t>(std::find(name, name + nameBytes, '\0') - name);
-            out.names.emplace_back(name, nameLen);
+            out.names.emplace_back(name, static_cast<std::size_t>(nameEnd - name));
         } else if (bind == STB_LOCAL && nameBytes >= 2 && name[0] == '$' && name[1] == 't') {
             out.hasSimt = true;
         }

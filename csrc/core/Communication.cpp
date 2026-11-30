@@ -274,7 +274,8 @@ ssize_t SocketClient::WriteWithFd(const std::string &msg, int fd) {
     }
 
     size_t sendBytes = 0;
-    return socket_->WriteWithFd(msg, fd, sendBytes) ? static_cast<ssize_t>(sendBytes) : -1;
+    const bool complete = socket_->WriteWithFd(msg, fd, sendBytes);
+    return complete || sendBytes != 0 ? static_cast<ssize_t>(sendBytes) : -1;
 }
 
 } // namespace

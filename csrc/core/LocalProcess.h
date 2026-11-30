@@ -56,7 +56,7 @@ public:
     // 通用通知直接发送，设备业务包在当前连接锁内取号后发送
     ssize_t Notify(std::string msg) const;
 
-    // 上报算子二进制，设备连接只取一次号，fd 路径不可用时沿用该号回退字节流
+    // The first ELF report selects the transport for this connection.
     ssize_t NotifyKernelBinary(std::vector<char> const &elfData) const;
     ssize_t Wait(std::string& msg, uint32_t timeOut = 10) const;
     int TerminateWithSignal(int signo = SIGINT) const;
@@ -77,13 +77,19 @@ protected:
     static uint64_t ReserveOrderId();
 
 private:
-    // 创建二进制传输用的内存文件；不支持时由发送入口回退到字节流
+    enum class BinaryTransport {
+        UNSELECTED,
+        STREAM,
+        FD
+    };
+    // Create the backing file for socket ELF frames.
     static int CreateKernelMemfd(const char *name);
-    // 只发送已有字节，不取号、不加锁，二进制回退不会再次进入业务包入口
+    // Write already-framed bytes without assigning a sequence number.
     ssize_t SendBytes(std::string const &msg) const;
 
     const bool isDeviceConnection_; // 仅设备业务连接需要进程编号，配置和通用文本通知不解析包头，不能加编号
     mutable std::mutex sendMutex_; // 保护当前连接的完整设备包发送，不是进程共享锁
+    mutable BinaryTransport binaryTransport_{BinaryTransport::UNSELECTED};
     Client* client_ = nullptr;
 }; // class LocalProcess
 

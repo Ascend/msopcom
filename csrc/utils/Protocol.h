@@ -149,6 +149,7 @@ enum class PacketType : uint32_t {
     KERNEL_SUMMARY,      // 算子运行时信息
     KERNEL_BINARY,       // 算子二进制
     LOG_STRING,          // 子进程日志信息
+    KERNEL_BINARY_FD = 4, // The frame carries one SCM_RIGHTS descriptor.
 
     // sanitizer 特有的协议
     MEMORY_RECORD = 1000,  // Host 侧内存操作记录

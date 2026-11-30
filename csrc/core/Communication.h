@@ -141,6 +141,7 @@ public:
     ssize_t Read(std::string &msg) override;
     ssize_t Write(std::string const &msg) override;
     ssize_t WriteWithFd(std::string const &msg, int fd) override;
+    bool SupportsFdPassing() const { return type_ == CommType::SOCKET; }
 
 private:
     CommType type_;

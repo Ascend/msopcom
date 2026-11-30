@@ -43,7 +43,7 @@
 #include "utils/Serialize.h"
 
 // memfd_create 包装函数依赖较新的 glibc（>=2.27）；这里直接走 syscall，
-// 兼容较老的构建镜像。内核不支持时返回 -1，由调用方回退到字节流发送。
+// 兼容较老的构建镜像。内核不支持时返回 -1。
 int LocalProcess::CreateKernelMemfd(const char *name) {
 #if defined(SYS_memfd_create)
     return static_cast<int>(syscall(SYS_memfd_create, name, MFD_CLOEXEC));
@@ -69,7 +69,7 @@ bool WriteAllToFd(int fd, char const *data, size_t length) {
 
 LocalProcess::ProcessState &LocalProcess::State() {
     // HCCL 的业务全局对象可能在工具静态析构之后释放设备内存，连接和编号须存活至进程退出，改成 new 后交给操作系统回收
-    static ProcessState *state = new ProcessState;
+    static ProcessState *state = new ProcessState; // NOLINT(cppcoreguidelines-owning-memory)
     return *state;
 }
 
@@ -184,47 +184,60 @@ ssize_t LocalProcess::SendBytes(std::string const &msg) const {
 }
 
 ssize_t LocalProcess::NotifyKernelBinary(std::vector<char> const &elfData) const {
+    if (client_ == nullptr) {
+        ERROR_LOG("Kernel binary send failed; detection result is incomplete.");
+        return -1;
+    }
     // 设备连接先检查 PID 再加锁，避免 fork 子进程等待父进程遗留的锁
-    std::unique_lock<std::mutex> lock(sendMutex_, std::defer_lock);
-    uint64_t orderId = 0;
     if (isDeviceConnection_) {
         CheckProcessOwner();
-        lock.lock();
+    }
+    std::lock_guard<std::mutex> lock(sendMutex_);
+    uint64_t orderId = 0;
+    if (isDeviceConnection_) {
         orderId = ReserveOrderId();
         if (orderId == 0) {
             return -1;
         }
     }
-    if (client_ == nullptr) {
-        ERROR_LOG("Kernel binary send failed; detection result is incomplete (orderId=%lu).", orderId);
-        return -1;
-    }
-    // 包头 + 长度（与字节流协议一致），实际二进制不再经过 socket
-    std::string head =
-        Serialize(PacketHead{PacketType::KERNEL_BINARY, 0, orderId}, static_cast<uint64_t>(elfData.size()));
-    int fd = CreateKernelMemfd("msop_kernel_bin");
-    if (fd >= 0) {
-        bool ok = WriteAllToFd(fd, elfData.data(), elfData.size());
-        if (ok) {
-            ssize_t sent = client_->WriteWithFd(head, fd);
-            close(fd);
-            if (sent > 0) {
-                return sent;
+    const auto size = static_cast<uint64_t>(elfData.size());
+    if (binaryTransport_ != BinaryTransport::STREAM && client_->SupportsFdPassing()) {
+        const auto head = Serialize(PacketHead{PacketType::KERNEL_BINARY_FD, 0, orderId}, size);
+        ssize_t sent = -1;
+        const int fd = CreateKernelMemfd("msop_kernel_bin");
+        if (fd >= 0) {
+            if (WriteAllToFd(fd, elfData.data(), elfData.size())) {
+                sent = client_->WriteWithFd(head, fd);
             }
-        } else {
             close(fd);
         }
+        if (sent > 0 || binaryTransport_ == BinaryTransport::FD) {
+            // Once any fd frame bytes are written, this connection cannot switch formats.
+            if (binaryTransport_ == BinaryTransport::UNSELECTED) {
+                binaryTransport_ = BinaryTransport::FD;
+                DEBUG_LOG("Selected fd transport for kernel binary reports on this connection (orderId=%lu).", orderId);
+            }
+            if (sent == static_cast<ssize_t>(head.size())) {
+                return sent;
+            }
+            ERROR_LOG("Kernel binary fd send failed; detection result is incomplete (orderId=%lu).", orderId);
+            return -1;
+        }
     }
-    // 回退：fd 路径不可用时仍以字节流发送（内存模式 / 老平台）
-    std::string msg = std::move(head);
+    if (binaryTransport_ == BinaryTransport::UNSELECTED) {
+        binaryTransport_ = BinaryTransport::STREAM;
+        DEBUG_LOG(
+            "Selected byte-stream transport for kernel binary reports on this connection (orderId=%lu).", orderId);
+    }
+    auto msg = Serialize(PacketHead{PacketType::KERNEL_BINARY, 0, orderId}, size);
     msg.reserve(msg.size() + elfData.size());
     msg.append(elfData.data(), elfData.size());
-    // 回退沿用已有包头和编号，直接发送字节，避免重复取号或重复加锁
-    const ssize_t sent = SendBytes(msg);
-    if (sent <= 0) {
-        ERROR_LOG("Kernel binary send failed; detection result is incomplete (orderId=%lu).", orderId);
+    const auto sent = SendBytes(msg);
+    if (sent == static_cast<ssize_t>(msg.size())) {
+        return sent;
     }
-    return sent;
+    ERROR_LOG("Kernel binary stream send failed; detection result is incomplete (orderId=%lu).", orderId);
+    return -1;
 }
 
 ssize_t LocalProcess::Wait(std::string& msg, uint32_t timeOut) const

@@ -277,7 +277,7 @@ bool DomainSocketClient::Read(std::string &message, size_t maxBytes, size_t &rec
 
 bool DomainSocketClient::WriteWithFd(const std::string &message, int fd, size_t &sentBytes) {
     sentBytes = 0;
-    if (sfd_ == -1 || fd < 0) {
+    if (sfd_ == -1 || fd < 0 || message.empty()) {
         return false;
     }
 
@@ -297,16 +297,26 @@ bool DomainSocketClient::WriteWithFd(const std::string &message, int fd, size_t 
     auto *cmsgData = reinterpret_cast<unsigned char *>(CMSG_DATA(cmsg));
     std::copy_n(reinterpret_cast<const unsigned char *>(&fd), sizeof(int), cmsgData);
 
-    ssize_t ret = 0;
-    {
-        std::lock_guard<std::mutex> lockGuard(mux_);
-        ret = sendmsg(sfd_, &msgHdr, 0);
-    }
-    if (ret < 0) {
-        WARN_LOG("sendmsg with fd failed: %s", std::string(strerror(errno)).c_str());
+    std::lock_guard<std::mutex> lockGuard(mux_);
+    ssize_t ret;
+    do {
+        ret = sendmsg(sfd_, &msgHdr, MSG_NOSIGNAL);
+    } while (ret < 0 && errno == EINTR);
+    if (ret <= 0) {
         return false;
     }
     sentBytes = static_cast<size_t>(ret);
+    while (sentBytes < message.size()) {
+        ret = send(sfd_, message.data() + sentBytes, message.size() - sentBytes, MSG_NOSIGNAL);
+        if (ret < 0 && errno == EINTR) {
+            continue;
+        }
+        if (ret <= 0) {
+            shutdown(sfd_, SHUT_RDWR);
+            return false;
+        }
+        sentBytes += static_cast<size_t>(ret);
+    }
     return true;
 }
 
@@ -325,13 +335,11 @@ bool DomainSocketClient::Write(const std::string &message, size_t &sentBytes)
         PrintCommInfo(message, size, false, this->sfd_, false);
     }
 
+    std::lock_guard<std::mutex> lockGuard(mux_);
     while (size > 0) {
-        {
-            std::lock_guard<std::mutex> lockGuard(mux_);
-            ret = static_cast<int32_t>(write(sfd_, buffer, size));
-        }
-        if (ret == -1) {
-            // 如果write返回-1，则直接返回，sentBytes返回已发送字节数
+        ret = send(sfd_, buffer, size, MSG_NOSIGNAL);
+        if (ret <= 0) {
+            // Report the sent prefix without shutting down the connection.
             return false;
         }
         // 发送成功，ret为已发送字节数

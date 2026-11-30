@@ -382,6 +382,17 @@ TEST(RegisterContext, get_sym_info_from_binary_expect_success) {
     ASSERT_EQ(offsets, (std::vector<uint64_t>{0x10, 0x20}));
 }
 
+TEST(RegisterContext, scan_kernel_symbols_skips_unterminated_global_name_and_offset) {
+    auto elf = CreateElfWithKernelSymbols({"valid_kernel", "unterminated"}, {}, true);
+    elf.back() = 'x'; // .strtab is at EOF; replace the last global symbol's terminator.
+    std::vector<std::string> names;
+    std::vector<uint64_t> offsets;
+    bool hasSimt = false;
+    ASSERT_TRUE(ScanKernelSymbols(reinterpret_cast<const char *>(elf.data()), elf.size(), names, offsets, hasSimt));
+    EXPECT_EQ(names, (std::vector<std::string>{"valid_kernel"}));
+    EXPECT_EQ(offsets, (std::vector<uint64_t>{0x10}));
+}
+
 TEST(RegisterContext, get_simt_symbol_from_binary_expect_detect_simt) {
     auto elf = CreateElfWithKernelSymbols({"kernel_a_1111"}, {"$t0"});
     ASSERT_TRUE(GetSimtSymbolFromBinary(reinterpret_cast<const char *>(elf.data()), elf.size()));

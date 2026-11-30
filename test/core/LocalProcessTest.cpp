@@ -83,7 +83,7 @@ namespace {
 // 用Client原有虚接口替换发送端，不修改产品接口，也不对虚函数地址打桩。
 class FragmentingClient : public Client {
 public:
-    FragmentingClient() : Client(CommType::MEMORY) {}
+    explicit FragmentingClient(CommType type = CommType::MEMORY) : Client(type) {}
     ssize_t WriteWithFd(const std::string &message, int fd) override {
         fdHeader = message;
         capturedFd = fd;
@@ -101,14 +101,14 @@ public:
 };
 }
 
-TEST(LocalProcess, binary_fd_failure_and_success_keep_one_packet) {
+TEST(LocalProcess, socket_binary_does_not_fall_back_after_fd_frame_starts) {
     LocalProcess process(CommType::MEMORY, true);
-    auto *client = new FragmentingClient();
+    auto *client = new FragmentingClient(CommType::SOCKET);
     delete process.client_;
     process.client_ = client;
     const std::vector<char> binary{'p', 'e', 'e', 'r'};
     uint64_t previousOrder = 0;
-    for (ssize_t sent : {ssize_t{-1}, static_cast<ssize_t>(sizeof(PacketHead) + sizeof(uint64_t))}) {
+    for (ssize_t sent : {ssize_t{1}, static_cast<ssize_t>(sizeof(PacketHead) + sizeof(uint64_t)), ssize_t{-1}}) {
         SCOPED_TRACE(sent);
         // 用可写 fd 替代 memfd 创建，发送成功与失败分支都不依赖系统的 memfd 支持
         const int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
@@ -125,37 +125,30 @@ TEST(LocalProcess, binary_fd_failure_and_success_keep_one_packet) {
             EXPECT_EQ(head.orderId, previousOrder + 1);
         }
         previousOrder = head.orderId;
-        const auto header = Serialize(PacketHead{PacketType::KERNEL_BINARY, 0, head.orderId}, uint64_t{binary.size()});
-        EXPECT_EQ(client->fdHeader, header);
+        const auto fdHeader =
+            Serialize(PacketHead{PacketType::KERNEL_BINARY_FD, 0, head.orderId}, uint64_t{binary.size()});
+        EXPECT_EQ(client->fdHeader, fdHeader);
         EXPECT_EQ(client->capturedFd, fd);
         EXPECT_EQ(fcntl(client->capturedFd, F_GETFD), -1);
-        if (sent < 0) {
-            const auto expected = header + std::string(binary.begin(), binary.end());
-            EXPECT_EQ(result, expected.size());
-            EXPECT_EQ(client->written, expected);
-        } else {
-            EXPECT_EQ(result, header.size());
-            EXPECT_TRUE(client->written.empty());
-        }
+        EXPECT_EQ(result, sent == static_cast<ssize_t>(fdHeader.size()) ? sent : -1);
+        EXPECT_TRUE(client->written.empty());
     }
 }
 
-// 分别模拟 fd 创建失败和写入失败，独立验证两条准备失败回退路径
-TEST(LocalProcess, binary_preparation_failure_falls_back_to_complete_stream) {
-    LocalProcess process(CommType::MEMORY, true);
-    auto *client = new FragmentingClient();
-    delete process.client_;
-    process.client_ = client;
-    const std::vector<char> binary{'p', 'e', 'e', 'r'};
-    uint64_t previousOrder = 0;
-    for (bool failCreate : {true, false}) {
-        SCOPED_TRACE(failCreate);
-        client->written.clear();
-        client->capturedFd = -1;
-        // 写入失败场景先提供有效 fd，避免环境不支持 memfd 时提前走创建失败分支
-        const int fd = failCreate ? -1 : open("/dev/null", O_RDWR | O_CLOEXEC);
-        if (!failCreate) {
+TEST(LocalProcess, first_socket_binary_can_select_stream_but_cannot_switch_back) {
+    // Fail creation, writing to the fd, or sending before any frame bytes are written.
+    for (int failure : {0, 1, 2}) {
+        SCOPED_TRACE(failure);
+        LocalProcess process(CommType::MEMORY, true);
+        auto *client = new FragmentingClient(CommType::SOCKET);
+        delete process.client_;
+        process.client_ = client;
+        const std::vector<char> binary{'p', 'e', 'e', 'r'};
+        const int fd = failure == 0 ? -1 : open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (failure != 0) {
             ASSERT_GE(fd, 0);
+        }
+        if (failure == 1) {
             MOCKER(&write).stubs().will(returnValue(ssize_t{-1}));
         }
         MOCKER(&LocalProcess::CreateKernelMemfd).stubs().will(returnValue(fd));
@@ -164,20 +157,36 @@ TEST(LocalProcess, binary_preparation_failure_falls_back_to_complete_stream) {
         if (fd >= 0) {
             EXPECT_EQ(fcntl(fd, F_GETFD), -1);
         }
+        const auto expected = sizeof(PacketHead) + sizeof(uint64_t) + binary.size();
+        ASSERT_EQ(result, expected);
+        ASSERT_EQ(client->written.size(), expected);
+        client->written.clear();
+        client->capturedFd = -1;
+        MOCKER(&LocalProcess::CreateKernelMemfd).expects(never());
+        EXPECT_EQ(process.NotifyKernelBinary(binary), expected);
+        GlobalMockObject::verify();
         PacketHead head{};
         ASSERT_TRUE(Deserialize(client->written.substr(0, sizeof(head)), head));
-        EXPECT_GT(head.orderId, 0);
-        if (previousOrder != 0) {
-            EXPECT_EQ(head.orderId, previousOrder + 1);
-        }
-        previousOrder = head.orderId;
-        const auto expected =
-            Serialize(PacketHead{PacketType::KERNEL_BINARY, 0, head.orderId}, uint64_t{binary.size()}) +
-            std::string(binary.begin(), binary.end());
-        EXPECT_EQ(result, expected.size());
-        EXPECT_EQ(client->written, expected);
-        EXPECT_EQ(client->capturedFd, -1); // 准备失败时不能尝试SCM_RIGHTS发送。
+        EXPECT_EQ(head.type, PacketType::KERNEL_BINARY);
+        EXPECT_EQ(client->capturedFd, -1);
     }
+}
+
+TEST(LocalProcess, memory_binary_always_sends_the_complete_byte_stream) {
+    LocalProcess process(CommType::MEMORY, true);
+    auto *client = new FragmentingClient();
+    delete process.client_;
+    process.client_ = client;
+    const std::vector<char> binary{'p', 'e', 'e', 'r'};
+    const auto sent = process.NotifyKernelBinary(binary);
+    PacketHead head{};
+    ASSERT_TRUE(Deserialize(client->written.substr(0, sizeof(head)), head));
+    EXPECT_GT(head.orderId, 0);
+    const auto expected = Serialize(PacketHead{PacketType::KERNEL_BINARY, 0, head.orderId}, uint64_t{binary.size()}) +
+        std::string(binary.begin(), binary.end());
+    EXPECT_EQ(sent, expected.size());
+    EXPECT_EQ(client->written, expected);
+    EXPECT_EQ(client->capturedFd, -1);
 }
 
 // 无效包不取号；编号耗尽后拒绝发送，避免编号回绕造成工具侧等待错误的包
