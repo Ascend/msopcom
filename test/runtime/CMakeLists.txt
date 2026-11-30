@@ -42,6 +42,7 @@ file(GLOB SOURCE
     DeviceResetTest.cpp
     DeviceResetExTest.cpp
     DeviceStatusQueryTest.cpp
+    GuardLifetimeTest.cpp
 
     injectors/KernelContextTest.cpp
     injectors/MemoryContextTest.cpp

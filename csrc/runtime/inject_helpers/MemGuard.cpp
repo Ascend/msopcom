@@ -25,6 +25,19 @@
 #include "runtime/inject_helpers/ConfigManager.h"
 #include "MemGuard.h"
 
+MemoryGuard &MemoryGuard::Instance() {
+    // HCCL 共享内存 peer access（peer_write/peer_read）晚释放场景会在工具静态析构之后调用 aclrtFree
+    static MemoryGuard *instance = new MemoryGuard;
+    return *instance;
+}
+
+#if defined(__BUILD_TESTS__)
+void MemoryGuard::AddGuardBlockForTest(int32_t deviceId, void *userAddr) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    guardMemMap_[deviceId][userAddr] = GuardBlockInfo{};
+}
+#endif
+
 bool MemoryGuard::GetGuardBlockInfoByUserAddr(void *userPtr, GuardBlockInfo &blockInfoRst)
 {
     std::lock_guard<std::mutex> lock(mutex_);
