@@ -111,8 +111,20 @@ bool Launcher::LaunchKernel(KernelConfig const &kernelConfig)
     ACL_CHECK_MESSAGE_AND_RETURN(aclrtKernelArgsAppend(
             argsHandle_, kernelArgs_.data(), kernelArgs_.size() * 8, &paramHandle), "aclrtKernelArgsAppend");
     ACL_CHECK_MESSAGE_AND_RETURN(aclrtKernelArgsFinalize(argsHandle_), "aclrtKernelArgsFinalize");
+    // 回放时恢复动态 UB 大小，保证 SIMT UB 越界检测边界与直接运行一致
+    aclrtLaunchKernelAttr attr {};
+    aclrtLaunchKernelCfg cfg {};
+    aclrtLaunchKernelCfg *cfgPtr = nullptr;
+    if (kernelConfig.hasDynUbufSize) {
+        attr.id = ACL_RT_LAUNCH_KERNEL_ATTR_DYN_UBUF_SIZE;
+        attr.value.localMemorySize = kernelConfig.dynUbufSize;
+        cfg.attrs = &attr;
+        cfg.numAttrs = 1;
+        cfgPtr = &cfg;
+    }
     ACL_CHECK_MESSAGE_AND_RETURN(aclrtLaunchKernelWithConfig(
-            funcHandle_, kernelConfig.blockDim, stream_, nullptr, argsHandle_, nullptr), "aclrtLaunchKernelWithConfig");
+            funcHandle_, kernelConfig.blockDim, stream_, cfgPtr, argsHandle_, nullptr),
+            "aclrtLaunchKernelWithConfig");
     return true;
 }
 

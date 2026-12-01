@@ -23,6 +23,7 @@
 #include <gtest/gtest.h>
 #include "mockcpp/mockcpp.hpp"
 #include "utils/FileSystem.h"
+#include "utils/Protocol.h"
 
 TEST(KernelConfigParser, set_kernel_name_success)
 {
@@ -297,4 +298,28 @@ TEST(KernelConfigParser, get_json_from_bin_fail_due_to_read_binary_fail)
         .will(returnValue(0U)); // 返回size为0
     ASSERT_EQ(parser.GetJsonFromBin(path, testJson), false);
     GlobalMockObject::verify();
+}
+
+// dump 中缺少 dyn_ubuf_size 表示“未知”；显式 0 表示“已知 0”，二者必须区分
+TEST(KernelConfigParser, dyn_ubuf_size_distinguishes_unknown_and_zero)
+{
+    KernelConfigParser parser;
+    EXPECT_FALSE(parser.kernelConfig_.hasDynUbufSize);
+    EXPECT_EQ(parser.kernelConfig_.dynUbufSize, 0U);
+
+    ASSERT_TRUE(parser.SetDynUbufSize("0"));
+    EXPECT_TRUE(parser.kernelConfig_.hasDynUbufSize);
+    EXPECT_EQ(parser.kernelConfig_.dynUbufSize, 0U);
+}
+
+// 非法值和超过物理上限的值都拒绝，避免下游对齐/求和回绕出偏小的边界
+TEST(KernelConfigParser, dyn_ubuf_size_invalid_value_rejected)
+{
+    KernelConfigParser parser;
+    EXPECT_FALSE(parser.SetDynUbufSize("abc"));
+    EXPECT_FALSE(parser.SetDynUbufSize(std::to_string(UB_PHYSICAL_BOUND + 1U)));
+    EXPECT_FALSE(parser.kernelConfig_.hasDynUbufSize);
+
+    ASSERT_TRUE(parser.SetDynUbufSize(std::to_string(UB_PHYSICAL_BOUND)));
+    EXPECT_TRUE(parser.kernelConfig_.hasDynUbufSize);
 }

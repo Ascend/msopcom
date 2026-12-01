@@ -422,11 +422,10 @@ void SanitizerLaunchInit::AssignSimtVfInfo() {
         ERROR_LOG("cache-size:%u is too small, need cache-size=%u", globalHead_.checkParms.cacheSize, needCacheSize);
         return;
     }
-    // 1. 先赋值ubDynamicSize
-    const uint32_t ubDynamicSize = params_.simtUbDynamicSize;
-    DEBUG_LOG("simtInfo.ubDynamicSize:%u", ubDynamicSize);
-    constexpr uint32_t ubDynamicAlignSize = 128;
-    globalHead_.simtInfo.ubDynamicSize = CeilByAlignSize<ubDynamicAlignSize>(ubDynamicSize);
+    // 下发 Host 侧算好的 UB 边界，在线检测直接使用；0 表示不收窄，设备侧按物理上限处理
+    globalHead_.simtInfo.ubBound = InAclNewLaunchCallStack() ? LaunchManager::Local().GetSimtUbBound()
+                                                             : KernelContext::Instance().GetSimtUbBound();
+    DEBUG_LOG("simtInfo.ubBound:%u", globalHead_.simtInfo.ubBound);
 
     // 2. 设置simtErrorInfo相关的偏移信息，主要用于simt在线检测错误记录协议
     uint64_t simtErrorInfoOffset = static_cast<uint64_t>(

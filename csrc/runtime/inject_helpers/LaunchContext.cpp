@@ -86,6 +86,9 @@ bool LaunchContext::Save(const std::string &outputPath) const
     config.devId = devCtx.GetDeviceId();
     config.visibleDevId = devCtx.GetVisibleDeviceId();
     config.isAclNew = true;
+    // 动态 UB 不在 binary 中，只能从 dump 恢复；未知时不写该字段
+    config.dynUbufSize = simtUbDynamicSize_;
+    config.hasDynUbufSize = simtUbDynamicSizeKnown_;
     return DumpConfig(outputPath, config);
 }
 

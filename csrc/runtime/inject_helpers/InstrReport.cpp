@@ -18,6 +18,8 @@
 #include "InstrReport.h"
 
 #include <iostream>
+#include <string>
+#include <vector>
 
 #include "ConfigManager.h"
 #include "DevMemManager.h"
@@ -38,6 +40,7 @@
 #include "runtime.h"
 #include "utils/Protocol.h"
 #include "InteractHelper.h"
+#include "UbufLayout.h"
 #include "utils/Numeric.h"
 #include "utils/Ustring.h"
 
@@ -129,6 +132,28 @@ std::string GetTargetArchName(const FuncContextSP &funcCtx)
     return GetArchName(kernelType, socVersion);
 }
 
+namespace {
+
+using namespace Sanitizer;
+
+/// 解析 binary 得到本次 launch 的 UB 边界；0 表示不收窄
+uint32_t CalcUbBoundForKernel(const RegisterContextSP &regCtx, const std::string &kernelName,
+                              uint32_t dynamicUbSize, bool dynamicUbSizeKnown)
+{
+    // 只有 memcheck 收窄 UB 边界，且仅 A5（SIMT 只在 A5 提供）
+    if (regCtx == nullptr || !SanitizerConfigManager::Instance().GetConfig().memCheck ||
+        !DeviceContext::Local().IsAscend950()) {
+        return UB_BOUND_NONE;
+    }
+    // 模块级 SIMT 扫描只用于决定是否需要解析布局；本次 kernel 是否为 SIMT 由 meta type 12 决定
+    const bool moduleHasSimt = regCtx->IsSimtScanSucceeded() && regCtx->HasSimtSymbol();
+    const std::vector<char> &elfData = regCtx->GetElfData();
+    const UbufLayout layout = ParseUbufLayout(elfData.data(), elfData.size(), kernelName, moduleHasSimt);
+    return CalcUbBound(layout, dynamicUbSize, moduleHasSimt, dynamicUbSizeKnown);
+}
+
+} // namespace
+
 void ReportKernelSummary(uint64_t launchId)
 {
     KernelContext::LaunchEvent event;
@@ -148,6 +173,18 @@ void ReportKernelSummary(uint64_t launchId)
     kernelSummary.hasDebugLine = registerEvent.hasDebugLine;
     std::size_t length = event.kernelName.copy(kernelSummary.kernelName, sizeof(kernelSummary.kernelName) - 1);
     kernelSummary.kernelName[length] = '\0';
+
+    // 回放链路无 FuncContext，从 RegisterEvent 的 binary 重算；符号扫描失败按非 SIMT 降级
+    const bool moduleHasSimt = SanitizerConfigManager::Instance().GetConfig().memCheck &&
+                               DeviceContext::Local().IsAscend950() &&
+                               registerEvent.simtScanKnown && registerEvent.hasSimt;
+    const char *binData = reinterpret_cast<const char *>(registerEvent.binData.data());
+    const UbufLayout layout = ParseUbufLayout(binData, registerEvent.binData.size(), event.kernelName, moduleHasSimt);
+    // 使用本次 launch 自己的动态 UB，避免被后续 launch 覆盖
+    kernelSummary.ubBound = CalcUbBound(layout, event.simtUbDynamicSize, moduleHasSimt,
+                                        event.simtUbDynamicSizeKnown);
+    KernelContext::Instance().SetSimtUbBound(kernelSummary.ubBound);
+    LaunchManager::Local().SetSimtUbBound(kernelSummary.ubBound);
 
     PacketHead head = { PacketType::KERNEL_SUMMARY };
     LocalDevice::Local().Notify(Serialize(head, kernelSummary));
@@ -173,6 +210,14 @@ void ReportKernelSummary(LaunchContextSP launchCtx)
     kernelSummary.hasDebugLine = regCtx->HasDebugLine();
     std::size_t length = funcCtx->GetKernelName().copy(kernelSummary.kernelName, sizeof(kernelSummary.kernelName) - 1);
     kernelSummary.kernelName[length] = '\0';
+
+    // 用未插桩的原始 kernel binary 解析布局：DBI 产物可能改名，导致 meta 段匹配失败
+    FuncContextSP layoutCtx = launchCtx->GetFuncContext() != nullptr ? launchCtx->GetFuncContext() : funcCtx;
+    kernelSummary.ubBound = CalcUbBoundForKernel(layoutCtx->GetRegisterContext(), layoutCtx->GetKernelName(),
+                                                 launchCtx->GetSimtUbDynamicSize(),
+                                                 launchCtx->IsSimtUbDynamicSizeKnown());
+    KernelContext::Instance().SetSimtUbBound(kernelSummary.ubBound);
+    LaunchManager::Local().SetSimtUbBound(kernelSummary.ubBound);
 
     PacketHead head = { PacketType::KERNEL_SUMMARY };
     LocalDevice::Local().Notify(Serialize(head, kernelSummary));

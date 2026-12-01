@@ -76,6 +76,12 @@ void HijackedFuncOfKernelLaunchWithFlagV2::InitParam(const void *stubFunc, uint3
     KernelContext::Instance().GetLaunchEvent(launchId_, event);
     this->isSink_ = event.isSink;
     if (IsSanitizer()) {
+        if (cfgInfo != nullptr) {
+            KernelContext::Instance().SetSimtUbDynamicSize(cfgInfo->localMemorySize);
+        } else {
+            // 未提供 DYN_UBUF_SIZE：置为未知，避免沿用上一次 launch 的值
+            KernelContext::Instance().ResetSimtUbDynamicSize();
+        }
         recordParams_ = {argsInfo != nullptr ? argsInfo->argsSize : 0U, GetKernelParamNum(argsInfo),
             cfgInfo != nullptr ? static_cast<uint32_t>(cfgInfo->localMemorySize) : 0U, devId_, launchId_,
             event.kernelName};

@@ -50,8 +50,10 @@ public:
 
     LaunchContextSP CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
                                    aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext);
+    /// SIMT 启动接口的 dynUbufSize 优先于 cfg/args 中的 localMemorySize
     LaunchContextSP CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
-        aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext, uint32_t simtUbDynamicSize);
+        aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext, uint32_t simtUbDynamicSize,
+        bool simtUbDynamicSizeKnown = true);
     LaunchContextSP GetContext(uint64_t launchId) const;
 
     LaunchContextSP GetLastContext() const;
@@ -65,6 +67,27 @@ public:
 
     void ArchiveMemInfo() { memInfoHistory_.push_back(memInfo_); }
 
+    void SetSimtUbDynamicSize(uint32_t simtUbDynamicSize)
+    {
+        simtUbDynamicSize_ = simtUbDynamicSize;
+        simtUbDynamicSizeKnown_ = true;
+    }
+
+    /// 没有动态 UB 参数时置为未知，布局计算保守降级
+    void ResetSimtUbDynamicSize()
+    {
+        simtUbDynamicSize_ = 0;
+        simtUbDynamicSizeKnown_ = false;
+    }
+
+    uint32_t GetSimtUbDynamicSize() const { return simtUbDynamicSize_; }
+
+    bool IsSimtUbDynamicSizeKnown() const { return simtUbDynamicSizeKnown_; }
+
+    void SetSimtUbBound(uint32_t ubBound) { simtUbBound_ = ubBound; }
+
+    uint32_t GetSimtUbBound() const { return simtUbBound_; }
+
 #if defined (__BUILD_TESTS__)
     void Clear()
     {
@@ -73,6 +96,9 @@ public:
         streamInfos_.clear();
         memInfo_.Clear();
         memInfoHistory_.clear();
+        simtUbDynamicSize_ = 0;
+        simtUbDynamicSizeKnown_ = false;
+        simtUbBound_ = UB_BOUND_NONE;
     }
 #endif
 private:
@@ -83,6 +109,10 @@ private:
     // 这里的信息有部分依赖kernelName去解析meta段以及需要每张卡一个，所以放这里合适
     OpMemInfo memInfo_;
     std::vector<OpMemInfo> memInfoHistory_;
+    // 随当前线程正在进行的 launch 变化，用 thread_local 隔离并发 launch
+    static thread_local uint32_t simtUbDynamicSize_;
+    static thread_local bool simtUbDynamicSizeKnown_;
+    static thread_local uint32_t simtUbBound_;
 };
 
 #endif // __LAUNCH_MANAGER_H__

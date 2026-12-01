@@ -58,6 +58,9 @@ bool DumperContext::ToJson(nlohmann::json &jsonData) const
     if (hasTilingKey) {
         jsonData["tiling_key"] = to_string(tilingKey);
     }
+    if (hasDynUbufSize) {
+        jsonData["dyn_ubuf_size"] = to_string(dynUbufSize);
+    }
     return true;
 }
 

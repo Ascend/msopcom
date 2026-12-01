@@ -63,6 +63,11 @@ uint32_t GetFlagByMagic(const uint32_t magic);
 
 uint64_t GetMetaSection(const rtDevBinary_t &binary, const std::string &kernelName, std::vector<uint8_t> &metaData);
 
+/// 已持有段表时读取 kernel 的 .ascend.meta（同名段按段表顺序拼接），返回字节数，0 表示失败
+uint64_t GetMetaSection(const char *data, uint64_t length, const std::map<std::string, Elf64_Shdr> &headers,
+    const std::multimap<std::string, Elf64_Shdr> &allSections, const std::string &kernelName,
+    std::vector<uint8_t> &metaData);
+
 bool GetSimtSymbolFromBinary(const char *data, uint64_t length);
 
 KernelType MagicToKernelType(uint32_t magic);

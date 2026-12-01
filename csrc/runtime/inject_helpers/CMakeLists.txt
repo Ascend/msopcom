@@ -41,6 +41,7 @@ file(GLOB COMMON_SOURCE
     MemGuard.cpp
     SyncStreamWithInterrupt.cpp
     SimulatorCoreInfo.cpp
+    UbufLayout.cpp
 )
 list(SORT COMMON_SOURCE)
 target_sources(msopprof_injection PUBLIC ${COMMON_SOURCE})

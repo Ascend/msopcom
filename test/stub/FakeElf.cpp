@@ -201,3 +201,63 @@ std::vector<uint8_t> CreateElfWithKernelSymbols(const std::vector<std::string> &
     }
     return elf;
 }
+
+Buffer CreateElfWithSections(const std::vector<FakeElfSection> &sections)
+{
+    // 索引 0 为保留空段，末位为 .shstrtab
+    const Elf64_Half sectionNum = static_cast<Elf64_Half>(sections.size() + 2U);
+    const Elf64_Word shstrtabIdx = static_cast<Elf64_Word>(sections.size() + 1U);
+    std::string shstrtab(1, '\0');
+    std::vector<Elf64_Shdr> shdrs(sectionNum);
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        shdrs[i + 1U].sh_name = static_cast<Elf64_Word>(shstrtab.size());
+        shstrtab += sections[i].name;
+        shstrtab.push_back('\0');
+    }
+    shdrs[shstrtabIdx].sh_name = static_cast<Elf64_Word>(shstrtab.size());
+    shstrtab += ".shstrtab";
+    shstrtab.push_back('\0');
+
+    const Elf64_Off headersEnd = sizeof(Elf64_Ehdr) + static_cast<Elf64_Off>(sectionNum) * sizeof(Elf64_Shdr);
+    Elf64_Off contentOffset = headersEnd + shstrtab.size();
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        Elf64_Shdr &shdr = shdrs[i + 1U];
+        const bool hasData = !sections[i].data.empty();
+        shdr.sh_type = hasData ? SHT_PROGBITS : SHT_NOBITS;
+        shdr.sh_addr = sections[i].addr;
+        shdr.sh_size = hasData ? sections[i].data.size() : sections[i].size;
+        if (hasData) {
+            shdr.sh_offset = contentOffset;
+            contentOffset += sections[i].data.size();
+        }
+    }
+    shdrs[shstrtabIdx].sh_type = SHT_STRTAB;
+    shdrs[shstrtabIdx].sh_offset = headersEnd;
+    shdrs[shstrtabIdx].sh_size = shstrtab.size();
+
+    Elf64_Ehdr header {};
+    header.e_ident[EI_MAG0] = ELFMAG0;
+    header.e_ident[EI_MAG1] = ELFMAG1;
+    header.e_ident[EI_MAG2] = ELFMAG2;
+    header.e_ident[EI_MAG3] = ELFMAG3;
+    header.e_ident[EI_CLASS] = ELFCLASS64;
+    header.e_ident[EI_DATA] = ELFDATA2LSB;
+    header.e_type = ET_REL;
+    header.e_ehsize = sizeof(Elf64_Ehdr);
+    header.e_shnum = sectionNum;
+    header.e_shstrndx = shstrtabIdx;
+    header.e_shentsize = sizeof(Elf64_Shdr);
+    header.e_shoff = sizeof(Elf64_Ehdr);
+
+    Buffer elf(contentOffset, '\0');
+    std::copy_n(reinterpret_cast<const char *>(&header), sizeof(header), elf.data());
+    std::copy_n(reinterpret_cast<const char *>(shdrs.data()), shdrs.size() * sizeof(Elf64_Shdr),
+                elf.data() + sizeof(Elf64_Ehdr));
+    std::copy(shstrtab.begin(), shstrtab.end(), elf.data() + headersEnd);
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        if (!sections[i].data.empty()) {
+            std::copy(sections[i].data.begin(), sections[i].data.end(), elf.data() + shdrs[i + 1U].sh_offset);
+        }
+    }
+    return elf;
+}

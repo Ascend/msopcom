@@ -144,6 +144,9 @@ public:
         std::string kernelName;
         rtArgsEx_t argsInfoCopy;
         bool isSink;
+        // 本次 launch 的动态 UB 大小及是否已知（聚合类型，不能用默认成员初始化器）
+        uint32_t simtUbDynamicSize;
+        bool simtUbDynamicSizeKnown;
     };
 
     struct StubFuncInfo {
@@ -185,6 +188,14 @@ public:
         uint64_t GetLaunchId() const;
         uint32_t GetBlockId();
         bool GetLaunchEvent(uint64_t launchId, LaunchEvent &event) const;
+        /// 记录最近一次 launch 的动态 UB 大小与已知状态（事件表按 launchId 对齐，供 dump 回放还原）
+        void SetLastLaunchEventSimtUbDynamicSize(uint32_t size, bool known)
+        {
+            if (!launchEvents_.empty()) {
+                launchEvents_.back().simtUbDynamicSize = size;
+                launchEvents_.back().simtUbDynamicSizeKnown = known;
+            }
+        }
         void SetMC2Flag(const bool &isMC2) { this->isMC2_ = isMC2; }
         bool GetMC2Flag() const { return this->isMC2_; }
         void SetHcclComm(const HcclComm &comm) { this->hcclComm_ = comm; }
@@ -393,6 +404,37 @@ public:
     /// 解析二级指针地址信息，index表示位于args中的第几个入参
     void ParseSecondPtrAddrs(const rtArgsEx_t &argsInfo, OpMemInfo &opMemInfo, uint32_t index) const;
 
+    void SetSimtUbDynamicSize(uint32_t simtUbDynamicSize)
+    {
+        simtUbDynamicSize_ = simtUbDynamicSize;
+        simtUbDynamicSizeKnown_ = true;
+        simtUbBound_ = UB_BOUND_NONE;
+        GetDeviceContext().SetLastLaunchEventSimtUbDynamicSize(simtUbDynamicSize, true);
+    }
+
+    /// 没有动态 UB 参数时置为未知，布局计算保守降级；不回写事件表
+    void ResetSimtUbDynamicSize()
+    {
+        simtUbDynamicSize_ = 0;
+        simtUbDynamicSizeKnown_ = false;
+        simtUbBound_ = UB_BOUND_NONE;
+    }
+
+    uint32_t GetSimtUbDynamicSize() const { return simtUbDynamicSize_; }
+    bool IsSimtUbDynamicSizeKnown() const { return simtUbDynamicSizeKnown_; }
+
+    /// 融合 launch 失败时还原 launch 前状态
+    void RestoreSimtUbState(uint32_t simtUbDynamicSize, bool known, uint32_t ubBound)
+    {
+        simtUbDynamicSize_ = simtUbDynamicSize;
+        simtUbDynamicSizeKnown_ = known;
+        simtUbBound_ = ubBound;
+    }
+
+    /// SIMT UB 检测边界（Host 计算一次，在线/离线共用）；0 表示不收窄
+    void SetSimtUbBound(uint32_t ubBound) { simtUbBound_ = ubBound; }
+    uint32_t GetSimtUbBound() const { return simtUbBound_; }
+
 private:
     // 根据 stubFunc 查询 pcStart 地址
     bool GetPcStartAddr(StubFuncPtr stubFunc, uint64_t &pcStartAddr);
@@ -407,6 +449,9 @@ private:
         hdlToRegId_.clear();
         ClearArgsInfo();
         deviceContextMap_.clear();
+        simtUbDynamicSize_ = 0;
+        simtUbDynamicSizeKnown_ = false;
+        simtUbBound_ = UB_BOUND_NONE;
     }
 
     std::vector<void *> tempHostMemory_;
@@ -416,6 +461,10 @@ private:
     std::unordered_map<const KernelHandle*, uint64_t> hdlToRegId_;
     mutable std::mutex mtx_;
     mutable std::unordered_map<int32_t, DeviceContext> deviceContextMap_;
+    // 属于当前线程正在进行的 launch，用 thread_local 避免并发 launch 互相覆盖
+    static thread_local uint32_t simtUbDynamicSize_;
+    static thread_local bool simtUbDynamicSizeKnown_;
+    static thread_local uint32_t simtUbBound_;
     bool hasSimt_{false};
 };
 

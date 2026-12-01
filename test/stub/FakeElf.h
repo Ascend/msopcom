@@ -47,3 +47,13 @@ Buffer CreateValidElf(void);
  */
 std::vector<uint8_t> CreateElfWithKernelSymbols(const std::vector<std::string> &kernelNames,
     const std::vector<std::string> &simtNames = {}, bool strtabAtEnd = false, bool lastSimtNoNul = false);
+
+/// @brief 构造只包含 .shstrtab 与若干具名段的合法 ELF，用于段布局解析用例。
+///        段体默认不落盘（SHT_NOBITS），只携带 sh_addr / sh_size；data 非空时落盘为 SHT_PROGBITS。
+struct FakeElfSection {
+    std::string name;
+    uint64_t addr;
+    uint64_t size;
+    std::vector<char> data;
+};
+Buffer CreateElfWithSections(const std::vector<FakeElfSection> &sections);

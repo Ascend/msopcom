@@ -49,6 +49,10 @@
 #include "DeviceContext.h"
 using namespace std;
 
+thread_local uint32_t KernelContext::simtUbDynamicSize_{0};
+thread_local bool KernelContext::simtUbDynamicSizeKnown_{false};
+thread_local uint32_t KernelContext::simtUbBound_{UB_BOUND_NONE};
+
 namespace {
 constexpr uint32_t U32_MASK = ~0U;
 constexpr uint8_t U64_BYTE_SIZE = 8U;
@@ -443,6 +447,9 @@ bool KernelContext::DeviceContext::Save(const string &outputDir, uint64_t launch
     config.hasTilingKey = launchEvent.hasTilingKey;
     config.devId = devCtx.GetDeviceId();
     config.visibleDevId = devCtx.GetVisibleDeviceId();
+    // 按 launch 记录还原动态 UB；未知时不写该字段，回放侧按未知处理
+    config.dynUbufSize = launchEvent.simtUbDynamicSize;
+    config.hasDynUbufSize = launchEvent.simtUbDynamicSizeKnown;
     return DumpConfig(outputDir, config);
 }
 
@@ -793,6 +800,7 @@ void KernelContext::AddFuncRegisterEvent(const KernelHandle *binHdl, const StubF
 void KernelContext::AddLaunchEvent(const StubFunc *stubFunc, uint32_t blockDim,
     const rtArgsEx_t *argsInfo, rtStream_t stm)
 {
+    ResetSimtUbDynamicSize();   // 等 InitParam 从 launch 参数补齐
     auto it = stubInfo_.find(stubFunc);
     if (it == stubInfo_.end()) {
         return;
@@ -820,6 +828,7 @@ void KernelContext::DeviceContext::AddLaunchEvent(const StubFunc *stubFunc, Stub
 void KernelContext::AddLaunchEvent(const KernelHandle *hdl, uint64_t tilingKey, uint32_t blockDim,
     const rtArgsEx_t *argsInfo, rtStream_t stm)
 {
+    ResetSimtUbDynamicSize();   // 等 InitParam 从 launch 参数补齐
     std::string kernelName = GetNameByTilingKey(hdl, tilingKey);
     this->GetDeviceContext().AddLaunchEvent(hdl, tilingKey, blockDim, argsInfo, kernelName, stm);
 }

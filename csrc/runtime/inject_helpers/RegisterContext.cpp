@@ -227,18 +227,12 @@ KernelType MagicToKernelType(uint32_t magic)
     return kernelType;
 }
 
-uint64_t GetMetaSection(const rtDevBinary_t &binary, const string &kernelName, vector<uint8_t> &metaData)
+uint64_t GetMetaSection(const char *data, uint64_t length, const std::map<std::string, Elf64_Shdr> &headers,
+    const std::multimap<std::string, Elf64_Shdr> &allSections, const std::string &kernelName,
+    std::vector<uint8_t> &metaData)
 {
-    if (binary.data == nullptr || binary.length == 0) {
+    if (data == nullptr || length == 0) {
         WARN_LOG("Get meta section failed: binary data is null or empty");
-        return 0;
-    }
-    const char *binData = static_cast<const char *>(binary.data);
-    // 原地解析段表，避免此前 vector<char> buffer(...) + ElfLoader::FromBuffer 对整块二进制的两次全量拷贝
-    std::map<std::string, Elf64_Shdr> headers;
-    std::multimap<std::string, Elf64_Shdr> allSections;
-    if (!ElfLoader::ScanSectionHeaders(binData, binary.length, headers, &allSections)) {
-        WARN_LOG("Get meta section failed: unable to parse section headers from binary");
         return 0;
     }
     std::string sectionName = ".ascend.meta." + kernelName;
@@ -246,7 +240,7 @@ uint64_t GetMetaSection(const rtDevBinary_t &binary, const string &kernelName, v
     if (!found) {
         // MIX 二进制的 meta 段名带有 _mix_aic/_mix_aiv 尾缀，与 kernelName（.text 符号）不一致，
         // 需要额外尝试尾缀变体，避免精确匹配失败。
-        for (const auto &tail : {MIX_AIC_TAIL, MIX_AIV_TAIL}) {
+        for (const char *tail : {MIX_AIC_TAIL, MIX_AIV_TAIL}) {
             const std::string candidate = sectionName + tail;
             if (headers.find(candidate) != headers.end()) {
                 sectionName = candidate;
@@ -261,11 +255,27 @@ uint64_t GetMetaSection(const rtDevBinary_t &binary, const string &kernelName, v
     }
     DEBUG_LOG("Get meta data from section %s", sectionName.c_str());
     // 只拷贝目标 meta 段（可能同名多个，按段表顺序拼接）本身的字节
-    if (!elf::ReadAllRawData(binData, binary.length, allSections, sectionName, metaData)) {
+    if (!elf::ReadAllRawData(data, length, allSections, sectionName, metaData)) {
         WARN_LOG("Get meta section failed: invalid range for section %s", sectionName.c_str());
         return 0;
     }
     return metaData.size();
+}
+
+uint64_t GetMetaSection(const rtDevBinary_t &binary, const string &kernelName, vector<uint8_t> &metaData)
+{
+    if (binary.data == nullptr || binary.length == 0) {
+        WARN_LOG("Get meta section failed: binary data is null or empty");
+        return 0;
+    }
+    const char *binData = static_cast<const char *>(binary.data);
+    std::map<std::string, Elf64_Shdr> headers;
+    std::multimap<std::string, Elf64_Shdr> allSections;
+    if (!ElfLoader::ScanSectionHeaders(binData, binary.length, headers, &allSections)) {
+        WARN_LOG("Get meta section failed: unable to parse section headers from binary");
+        return 0;
+    }
+    return GetMetaSection(binData, binary.length, headers, allSections, kernelName, metaData);
 }
 
 bool GetSimtSymbolFromBinary(const char *data, uint64_t length)

@@ -49,6 +49,9 @@ struct DumperContext {
     uint64_t tilingKey = 0;
     bool hasTilingKey = false;
     bool isAclNew = false;
+    // 动态 UB 大小；未知时不写该字段，避免回放侧把 0 当成“已知的 0”
+    uint32_t dynUbufSize = 0;
+    bool hasDynUbufSize = false;
 
     bool ToJson(nlohmann::json &jsonData) const;
 };

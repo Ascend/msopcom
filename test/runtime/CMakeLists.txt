@@ -68,6 +68,7 @@ file(GLOB SOURCE
     injectors/SyncStreamWithInterruptTest.cpp
     injectors/ArgsArrayContextTest.cpp
     injectors/ArgsContextTest.cpp
+    injectors/UbufLayoutTest.cpp
 
     BinaryLoadFromFileTest.cpp
     BinaryLoadFromDataTest.cpp

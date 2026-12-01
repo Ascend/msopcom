@@ -275,6 +275,13 @@ TEST(RegisterContext, get_meta_section_with_nonexistent_section_expect_return_ze
     std::vector<uint8_t> parsed;
     ASSERT_EQ(GetMetaSection(binary, "missing_kernel", parsed), 0);
     ASSERT_TRUE(parsed.empty());
+
+    // 只共享前缀不算命中：k1 不能用 k10 的 meta 段
+    Buffer prefixOnly = CreateElfWithMetaSection(".ascend.meta.k10", {0x2, 0x3});
+    binary.data = prefixOnly.data();
+    binary.length = prefixOnly.size();
+    ASSERT_EQ(GetMetaSection(binary, "k1", parsed), 0U);
+    ASSERT_TRUE(parsed.empty());
 }
 
 TEST(RegisterContext, a2_binary_magic_maps_to_runtime_core_flags) {

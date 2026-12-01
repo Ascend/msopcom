@@ -84,10 +84,16 @@ bool KernelRunner::LaunchKernel(KernelConfig const &kernelConfig)
         argsEx.tilingDataOffset = kernelArgs_.size() * sizeof(void*);
         argsEx.hasTiling = 1;
         argsEx.isNoNeedH2DCopy = 0;
+        rtTaskCfgInfo_t cfgInfo {};
+        const rtTaskCfgInfo_t *cfgInfoPtr = nullptr;
+        if (kernelConfig.hasDynUbufSize) {
+            cfgInfo.localMemorySize = kernelConfig.dynUbufSize;
+            cfgInfoPtr = &cfgInfo;
+        }
         CHECK_RT_RESULT(rtAPI_.CheckRtResult(
             rtAPI_.RtKernelLaunchWithHandleV2(binHandle_, kernelConfig.tilingKey,
                                               kernelConfig.blockDim, &argsEx, nullptr,
-                                              rtStream_, nullptr),
+                                              rtStream_, cfgInfoPtr),
             "rtKernelLaunchWithHandleV2"));
         return true;
     } else {

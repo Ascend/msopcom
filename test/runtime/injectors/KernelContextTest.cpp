@@ -43,6 +43,11 @@
 #include "runtime/inject_helpers/DeviceContext.h"
 #include "runtime/inject_helpers/ArgsManager.h"
 #include "core/FuncSelector.h"
+
+namespace {
+// GetMetaSection 有多个重载，mock 时需要显式指定签名
+using GetMetaSectionFn = uint64_t (*)(const rtDevBinary_t &, const std::string &, std::vector<uint8_t> &);
+} // namespace
 #include "stub/FakeElf.h"
 
 using namespace std;
@@ -577,6 +582,30 @@ void GetContextConfig(KernelContext::ContextConfig &config, int magic)
     config.tilingKey = 111;
 }
 
+TEST_F(KernelContextTest, simt_ub_dynamic_size_is_kept_per_launch)
+{
+    auto &ctx = KernelContext::Instance();
+    auto hdl = reinterpret_cast<KernelHandle const *>(0x1234);
+    rtDevBinary_t bin {};
+    ctx.AddHdlRegisterEvent(hdl, &bin);
+    ctx.AddFuncRegisterEvent(hdl, hdl, nullptr, nullptr, 0);
+    // 第一次 launch 已知 216KB
+    ctx.AddLaunchEvent(hdl, 8, nullptr, nullptr);
+    ctx.SetSimtUbDynamicSize(216U * 1024U);
+    // 第二次 launch 未提供该属性：必须记为未知，不能沿用上一次的值
+    ctx.AddLaunchEvent(hdl, 8, nullptr, nullptr);
+    ctx.ResetSimtUbDynamicSize();
+
+    KernelContext::LaunchEvent first{};
+    KernelContext::LaunchEvent second{};
+    ASSERT_TRUE(ctx.GetLaunchEvent(0, first));
+    ASSERT_TRUE(ctx.GetLaunchEvent(1, second));
+    EXPECT_TRUE(first.simtUbDynamicSizeKnown);
+    EXPECT_EQ(first.simtUbDynamicSize, 216U * 1024U);
+    EXPECT_FALSE(second.simtUbDynamicSizeKnown);
+    EXPECT_EQ(second.simtUbDynamicSize, 0U);
+}
+
 TEST_F(KernelContextTest, input_valid_config_then_call_to_json_expect_correct_result)
 {
     KernelContext::ContextConfig config;
@@ -674,7 +703,7 @@ TEST_F(KernelContextTest, get_dump_context_dynamic_kernel)
                                      00, 01, 00, 01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 00, 05, 00, 02, 00,
                                      00, 00, 00, 00, 01, 00, 01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 00, 05,
                                      00, 02, 00, 00, 00, 00, 00, 01, 00, 07, 00, 00, 00, 00, 00, 00, 00, 0x20};
-    MOCKER(&GetMetaSection).stubs().with(any(), any(), outBound(metaData))
+    MOCKER(static_cast<GetMetaSectionFn>(&GetMetaSection)).stubs().with(any(), any(), outBound(metaData))
     .will(returnValue(metaData.size()));
     KernelContext::Instance().ParseMetaDataFromBinary(binary);
     ASSERT_EQ(KernelContext::Instance().GetOpMemInfo().inputParamsAddrInfos.size(), 3);
@@ -690,7 +719,7 @@ TEST_F(KernelContextTest, get_dump_context_static_kernel)
                                      00, 00, 00, 01, 00, 01, 00, 00, 00, 00, 00, 0x00, 0x00, 0x20, 00, 05, 00, 02,
                                      00, 00, 00, 00, 00, 01, 00, 01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20,
                                      00, 05, 00, 02, 00, 00, 00, 00, 00, 01, 00, 07, 00, 00, 00, 00, 00, 00, 00, 0x20};
-    MOCKER(&GetMetaSection).stubs().with(any(), any(), outBound(metaData))
+    MOCKER(static_cast<GetMetaSectionFn>(&GetMetaSection)).stubs().with(any(), any(), outBound(metaData))
     .will(returnValue(metaData.size()));
     KernelContext::Instance().ParseMetaDataFromBinary(binary);
     ASSERT_EQ(KernelContext::Instance().GetOpMemInfo().inputParamsAddrInfos.size(), 3);
@@ -701,7 +730,7 @@ TEST_F(KernelContextTest, mock_dynamic_ascendc_kernel_valid_meta_section_then_pa
 {
     rtDevBinary_t binary;
     auto metaData = MockDyanmicAscendcKernelMetaSection();
-    MOCKER(&GetMetaSection).stubs().with(any(), any(), outBound(metaData))
+    MOCKER(static_cast<GetMetaSectionFn>(&GetMetaSection)).stubs().with(any(), any(), outBound(metaData))
     .will(returnValue(metaData.size()));
     // fake args
     rtArgsEx_t argsInfo{};
@@ -737,7 +766,7 @@ TEST_F(KernelContextTest, mock_no_adump_addr_then_parse_it_expect_fail)
 {
     rtDevBinary_t binary;
     auto metaData = MockDyanmicAscendcKernelMetaSection();
-    MOCKER(&GetMetaSection).stubs().with(any(), any(), outBound(metaData))
+    MOCKER(static_cast<GetMetaSectionFn>(&GetMetaSection)).stubs().with(any(), any(), outBound(metaData))
     .will(returnValue(metaData.size()));
     // fake args
     rtArgsEx_t argsInfo{};
@@ -774,7 +803,7 @@ TEST_F(KernelContextTest, get_tik_atomic_index)
                                      00, 00, 00, 01, 00, 01, 00, 00, 00, 00, 0x00, 0x00, 0x00, 0x20, 00, 05, 00, 02,
                                      00, 00, 00, 00, 00, 01, 00, 01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20,
                                      00, 05, 00, 02, 00, 00, 00, 00, 00, 01, 00, 07, 00, 00, 00, 00, 00, 00, 00, 0x20};
-    MOCKER(&GetMetaSection).stubs().with(any(), any(), outBound(metaData))
+    MOCKER(static_cast<GetMetaSectionFn>(&GetMetaSection)).stubs().with(any(), any(), outBound(metaData))
             .will(returnValue(metaData.size()));
     KernelContext::Instance().GetOpMemInfo().tilingDataSize = 8;
     KernelContext::Instance().GetOpMemInfo().isTik = true;

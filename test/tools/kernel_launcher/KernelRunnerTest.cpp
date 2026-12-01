@@ -26,6 +26,20 @@
 #include "mockcpp/mockcpp.hpp"
 #include "utils/FileSystem.h"
 
+namespace {
+uint32_t g_expectedDynUbufSize = 0U;
+
+bool MatchesDynUbufSize(const rtTaskCfgInfo_t *cfgInfo)
+{
+    return cfgInfo != nullptr && cfgInfo->localMemorySize == g_expectedDynUbufSize;
+}
+
+bool IsNullCfgInfo(const rtTaskCfgInfo_t *cfgInfo)
+{
+    return cfgInfo == nullptr;
+}
+} // namespace
+
 
 TEST(KernelRunner, run_fail_due_to_set_device_fail)
 {
@@ -800,5 +814,38 @@ TEST(KernelRunner, init_data_success_output)
         .will(returnValue(true));
     ASSERT_EQ(runner.InitData(config), true);
 
+    GlobalMockObject::verify();
+}
+
+TEST(KernelRunner, launch_kernel_passes_dyn_ubuf_size)
+{
+    KernelRunner runner;
+    KernelConfig config;
+    config.hasTilingKey = true;
+    config.hasDynUbufSize = true;
+    config.dynUbufSize = 4096U;
+    g_expectedDynUbufSize = config.dynUbufSize;
+
+    MOCKER_CPP(&RuntimeApi::RtKernelLaunchWithHandleV2)
+        .expects(once())
+        .with(any(), any(), any(), any(), any(), any(), checkWith(MatchesDynUbufSize))
+        .will(returnValue(RT_ERROR_NONE));
+
+    ASSERT_EQ(runner.LaunchKernel(config), true);
+    GlobalMockObject::verify();
+}
+
+TEST(KernelRunner, launch_kernel_without_dyn_ubuf_size_passes_null_cfg)
+{
+    KernelRunner runner;
+    KernelConfig config;
+    config.hasTilingKey = true;
+
+    MOCKER_CPP(&RuntimeApi::RtKernelLaunchWithHandleV2)
+        .expects(once())
+        .with(any(), any(), any(), any(), any(), any(), checkWith(IsNullCfgInfo))
+        .will(returnValue(RT_ERROR_NONE));
+
+    ASSERT_EQ(runner.LaunchKernel(config), true);
     GlobalMockObject::verify();
 }

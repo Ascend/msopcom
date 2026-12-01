@@ -33,6 +33,9 @@ namespace {
 // 参数视图指向本次 fusion launch 的局部副本；离开前清空参数元数据。
 struct FusionContextCleanup {
     KernelContext &context = KernelContext::Instance();
+    uint32_t simtUb = context.GetSimtUbDynamicSize();
+    bool simtUbKnown = context.IsSimtUbDynamicSizeKnown();
+    uint32_t simtUbBound = context.GetSimtUbBound();
     bool active = true;
     // 清理操作可重复调用；显式清理后，析构兜底不会再次修改上下文。
     void Clean()
@@ -40,6 +43,8 @@ struct FusionContextCleanup {
         if (!active) { return; }
         active = false;
         context.ClearArgsInfo();
+        // 无副作用还原：既恢复“未知/已知”状态，也恢复被占位清空的布局
+        context.RestoreSimtUbState(simtUb, simtUbKnown, simtUbBound);
     }
     ~FusionContextCleanup() { Clean(); }
 };

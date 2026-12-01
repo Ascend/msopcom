@@ -24,8 +24,31 @@
 
 using namespace std;
 
+namespace {
+
+/// 从 launch config 中取动态 UB 大小；没有该属性说明调用方未提供，按“未知”处理
+void ApplyDynUbufSizeFromCfg(LaunchManager &mgr, aclrtLaunchKernelCfg *cfg)
+{
+    if (cfg == nullptr || cfg->attrs == nullptr) {
+        mgr.ResetSimtUbDynamicSize();
+        return;
+    }
+    for (size_t i = 0; i < cfg->numAttrs; ++i) {
+        if (cfg->attrs[i].id == ACL_RT_LAUNCH_KERNEL_ATTR_DYN_UBUF_SIZE) {
+            mgr.SetSimtUbDynamicSize(cfg->attrs[i].value.localMemorySize);
+            return;
+        }
+    }
+    mgr.ResetSimtUbDynamicSize();
+}
+
+} // namespace
+
 // init static class variable
 std::unordered_map<aclrtStream, StreamInfo> LaunchManager::streamInfos_;
+thread_local uint32_t LaunchManager::simtUbDynamicSize_{0};
+thread_local bool LaunchManager::simtUbDynamicSizeKnown_{false};
+thread_local uint32_t LaunchManager::simtUbBound_{UB_BOUND_NONE};
 
 LaunchManager &LaunchManager::Local()
 {
@@ -45,13 +68,14 @@ LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_
 LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
                                                aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext)
 {
-    const uint32_t configuredUb =
-        IsSanitizer() && cfg != nullptr && cfg->attrs != nullptr ? cfg->attrs->value.localMemorySize : 0U;
-    return CreateContext(funcHandle, blockDim, stream, cfg, std::move(argsContext), configuredUb);
+    // 只有 DYN_UBUF_SIZE 属性才是动态 UB；attribute 缺失按“未知”处理，避免算出的边界偏小
+    ApplyDynUbufSizeFromCfg(*this, cfg);
+    return CreateContext(funcHandle, blockDim, stream, cfg, std::move(argsContext), simtUbDynamicSize_,
+                         simtUbDynamicSizeKnown_);
 }
 
 LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
-    aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext, uint32_t simtUbDynamicSize) {
+    aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext, uint32_t simtUbDynamicSize, bool simtUbDynamicSizeKnown) {
     auto funcCtx = FuncManager::Instance().GetContext(funcHandle);
     if (!argsContext || !funcCtx) {
         return nullptr;
@@ -64,6 +88,16 @@ LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_
             DeviceContext::Local().GetDeviceId(), param.launchId, funcCtx->GetKernelName(), funcCtx->GetKernelType()};
     }
     auto ctx = make_shared<LaunchContext>(funcCtx, argsContext, param);
+    if (IsSanitizer()) {
+        // 边界每个 launch 重新计算；动态 UB 与“是否已知”按本次入参记录
+        SetSimtUbBound(UB_BOUND_NONE);
+        if (simtUbDynamicSizeKnown) {
+            SetSimtUbDynamicSize(simtUbDynamicSize);
+        } else {
+            ResetSimtUbDynamicSize();
+        }
+        ctx->SetSimtUbDynamicSize(simtUbDynamicSize, simtUbDynamicSizeKnown);
+    }
     contexts_.push_back(ctx);
     return ctx;
 }

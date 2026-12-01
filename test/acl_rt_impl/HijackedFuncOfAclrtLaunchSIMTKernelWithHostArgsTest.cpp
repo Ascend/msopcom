@@ -59,6 +59,28 @@ TEST_F(HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsTest, mock_valid_hijacked_
 
 /**
  * |  用例集  | HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsTest
+ * | 测试函数 | InitParam
+ * |  用例名  | dyn_ubuf_size_param_overrides_cfg
+ * | 用例描述 | 工具类型为SANITIZER且cfg未携带DYN_UBUF_SIZE时，校验SIMT启动参数中的
+ * |          | dynUbufSize被写入本次LaunchContext，边界计算与dump不再退回“未知”
+ */
+TEST_F(HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsTest, dyn_ubuf_size_param_overrides_cfg) {
+    FuncSelector::Instance().Set(ToolType::SANITIZER);
+    HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl inst;
+    aclrtLaunchKernelCfg cfg{};
+    uint32_t aaa = 10;
+    aclrtPlaceHolderInfo placeHolderArray{10, 10};
+    dim3 gridDim{2, 1, 1};
+    dim3 blockDim{8, 1, 1};
+    ASSERT_TRUE(inst.InitParam(funcHandle_, gridDim, blockDim, 40960, &placeholder_, &cfg, &aaa, sizeof(aaa),
+        &placeHolderArray, 1));
+    ASSERT_NE(inst.launchCtx_, nullptr);
+    EXPECT_TRUE(inst.launchCtx_->IsSimtUbDynamicSizeKnown());
+    EXPECT_EQ(inst.launchCtx_->GetSimtUbDynamicSize(), 40960U);
+}
+
+/**
+ * |  用例集  | HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsTest
  * | 测试函数 | Call
  * |  用例名  | input_nullptr_then_test_call_expect_no_core_dump
  * | 用例描述 | 工具类型为SANITIZER时，func/gridDim/blockDim/stream等入参全部为空，

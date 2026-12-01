@@ -63,6 +63,15 @@ public:
 
     FuncContextSP GetDBIFuncCtx() const;
 
+    /// 本次 launch 的动态 UB 大小与是否已知
+    void SetSimtUbDynamicSize(uint32_t size, bool known)
+    {
+        simtUbDynamicSize_ = size;
+        simtUbDynamicSizeKnown_ = known;
+    }
+    uint32_t GetSimtUbDynamicSize() const { return simtUbDynamicSize_; }
+    bool IsSimtUbDynamicSizeKnown() const { return simtUbDynamicSizeKnown_; }
+
     void UpdateOpMemInfoByAdump(OpMemInfo &memInfo) const;
 
 private:
@@ -71,6 +80,8 @@ private:
     LaunchParam param_;
     // 这里并不想影响着动态插桩数据的生命周期
     std::weak_ptr<FuncContext> dbiFuncCtx_;
+    uint32_t simtUbDynamicSize_{0};
+    bool simtUbDynamicSizeKnown_{false};
 };
 
 using LaunchContextSP = std::shared_ptr<LaunchContext>;

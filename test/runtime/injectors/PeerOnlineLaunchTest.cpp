@@ -249,7 +249,7 @@ TEST_F(PeerOnlineLaunch, LegacyLaunchWithoutSnapshotWritesZeroFieldsAndWarnsOnMi
     auto *block = reinterpret_cast<RecordBlockHead *>(head + 1);
     ASSERT_TRUE(head->supportSimt);
     EXPECT_EQ(head->kernelInfo.kernelParamNum, 0U);
-    EXPECT_EQ(head->simtInfo.ubDynamicSize, 0U);
+    EXPECT_EQ(head->simtInfo.ubBound, 0U);
     EXPECT_EQ(block->paraBase.size, 0U);
 
     block->paraBase.addr = 0x4000;
@@ -314,6 +314,8 @@ TEST_F(PeerOnlineLaunch, C220And950VfSimtAndFusionLaunchLifecycle) {
         MemoryManage::Instance(641).Reset();
         MemoryManage::Instance(641).CacheMemory<MemoryOpType::MALLOC>(0x8000, MemInfoSrc::ACL, 64);
         state.Apply(640, 641, PeerAccessOp::ENABLE);
+        LaunchManager::Local().SetSimtUbDynamicSize(entry == 2 ? 129 : 0);
+        LaunchManager::Local().SetSimtUbBound(entry == 2 ? UB_DC_MAX_SIZE : UB_BOUND_NONE);
         launch.Init(1);
         ASSERT_EQ(launch.peerMemories_.size(), 1U);
         auto *bytes = launch.Process();
@@ -321,7 +323,7 @@ TEST_F(PeerOnlineLaunch, C220And950VfSimtAndFusionLaunchLifecycle) {
         auto *head = reinterpret_cast<RecordGlobalHead *>(bytes);
         EXPECT_EQ(head->supportSimt, entry != 0);
         EXPECT_EQ(head->kernelInfo.kernelType, KernelType::AIVEC);
-        EXPECT_EQ(head->simtInfo.ubDynamicSize, entry == 2 ? 256U : 0U);
+        EXPECT_EQ(head->simtInfo.ubBound, entry == 2 ? UB_DC_MAX_SIZE : 0U);
         auto *block = reinterpret_cast<RecordBlockHead *>(head + 1);
         ASSERT_EQ(block->paraBase.size, argsSize);
         if (fusion) {

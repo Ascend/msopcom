@@ -46,6 +46,7 @@ TEST_F(LaunchManagerTest, RetainsArgsSizeAndDynamicUbForEachLaunchOnTheSameDevic
     auto &manager = LaunchManager::Local();
     aclrtStream stream = &placeholder_;
     aclrtLaunchKernelAttr attr{};
+    attr.id = ACL_RT_LAUNCH_KERNEL_ATTR_DYN_UBUF_SIZE;
     attr.value.localMemorySize = 129;
     aclrtLaunchKernelCfg cfg{};
     cfg.attrs = &attr;
@@ -64,4 +65,25 @@ TEST_F(LaunchManagerTest, RetainsArgsSizeAndDynamicUbForEachLaunchOnTheSameDevic
     EXPECT_EQ(firstParams.simtUbDynamicSize, 129U);
     EXPECT_EQ(secondParams.argsSize, 64U);
     EXPECT_EQ(secondParams.simtUbDynamicSize, 0U);
+}
+
+// SIMT 启动接口的 dynUbufSize 优先于 cfg 中的 DYN_UBUF_SIZE，并同时写入 LaunchContext
+TEST_F(LaunchManagerTest, simt_dyn_ubuf_size_overrides_cfg)
+{
+    FuncSelector::Instance().Set(ToolType::SANITIZER);
+    aclrtStream stream = &placeholder_;
+    aclrtLaunchKernelAttr attr{};
+    attr.id = ACL_RT_LAUNCH_KERNEL_ATTR_DYN_UBUF_SIZE;
+    attr.value.localMemorySize = 129;
+    aclrtLaunchKernelCfg cfg{};
+    cfg.attrs = &attr;
+    cfg.numAttrs = 1;
+
+    auto ctx = LaunchManager::Local().CreateContext(funcHandle_, 1, stream, &cfg, argsBinCtx_, 40960);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_TRUE(ctx->IsSimtUbDynamicSizeKnown());
+    EXPECT_EQ(ctx->GetSimtUbDynamicSize(), 40960U);
+    EXPECT_TRUE(LaunchManager::Local().IsSimtUbDynamicSizeKnown());
+    EXPECT_EQ(LaunchManager::Local().GetSimtUbDynamicSize(), 40960U);
+    FuncSelector::Instance().Set(ToolType::NONE);
 }

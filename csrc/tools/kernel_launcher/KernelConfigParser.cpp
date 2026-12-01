@@ -23,6 +23,7 @@
 #include "utils/InjectLogger.h"
 #include "utils/Ustring.h"
 #include "utils/Path.h"
+#include "utils/Protocol.h"
 
 namespace {
 constexpr char const *BIN_PATH = "bin_path";
@@ -35,6 +36,7 @@ constexpr char const *KERNEL_NAME = "kernel_name";
 constexpr char const *MAGIC = "magic";
 constexpr char const *TILING_DATA = "tiling_data_path";
 constexpr char const *TILING_KEY = "tiling_key";
+constexpr char const *DYN_UBUF_SIZE = "dyn_ubuf_size";
 constexpr char const *OUTPUT_SIZE = "output_size";
 constexpr char const *WORKSPACE_SIZE = "workspace_size";
 constexpr char const *OUTPUT_DIR = "output_dir";
@@ -67,6 +69,7 @@ bool Cmp(const std::pair<std::string, std::string>& lhs, const std::pair<std::st
         {TILING_DATA, 12},
         {TILING_KEY, 13},
         {OLD_MODE, 14},
+        {DYN_UBUF_SIZE, 15},
     };
     auto it0 = ARGS_ORDERS.find(lhs.first);
     auto it1 = ARGS_ORDERS.find(rhs.first);
@@ -95,6 +98,7 @@ KernelConfigParser::KernelConfigParser()
     parserFuncs_[OUTPUT_DIR] = std::bind(&KernelConfigParser::SetOutputDir, this, std::placeholders::_1);
     parserFuncs_[OUTPUT_NAME] = std::bind(&KernelConfigParser::SetOutputName, this, std::placeholders::_1);
     parserFuncs_[OLD_MODE] = std::bind(&KernelConfigParser::SetOldMode, this, std::placeholders::_1);
+    parserFuncs_[DYN_UBUF_SIZE] = std::bind(&KernelConfigParser::SetDynUbufSize, this, std::placeholders::_1);
 }
 
 bool KernelConfigParser::SetKernelName(const std::string &arg)
@@ -285,6 +289,24 @@ bool KernelConfigParser::SetOutputDir(const std::string &arg)
         return false;
     }
     kernelConfig_.outputDir = canonicalPath;
+    return true;
+}
+
+bool KernelConfigParser::SetDynUbufSize(const std::string &arg)
+{
+    // 允许 0（与“未知”不同）；超过物理上限时对齐求和会回绕，必须拒绝
+    uint32_t value = 0;
+    if (!StringToNum<uint32_t>(arg, value)) {
+        WARN_LOG("Set dyn ubuf size failed, dyn_ubuf_size: %s", arg.c_str());
+        return false;
+    }
+    if (value > UB_PHYSICAL_BOUND) {
+        WARN_LOG("Set dyn ubuf size failed, dyn_ubuf_size %u exceeds UB physical bound %u", value,
+                 UB_PHYSICAL_BOUND);
+        return false;
+    }
+    kernelConfig_.dynUbufSize = value;
+    kernelConfig_.hasDynUbufSize = true;
     return true;
 }
 

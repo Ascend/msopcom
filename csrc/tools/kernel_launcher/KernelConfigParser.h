@@ -36,6 +36,9 @@ struct KernelConfig {
     bool hasTilingKey {false};
     bool isOldVersion {true};
     uint64_t tilingKey {0};
+    // 老版本 dump 没有该字段，用 hasDynUbufSize 区分“0”与“未知”
+    uint32_t dynUbufSize {0};
+    bool hasDynUbufSize {false};
     int blockDim {0};
     int deviceID {0};
     std::string kernelName;
@@ -65,6 +68,7 @@ private:
     bool SetOutputDir(const std::string &arg);
     bool SetWorkspaceSize(const std::string &arg);
     bool SetTilingKey(const std::string &arg);
+    bool SetDynUbufSize(const std::string &arg);
     bool GetJsonFromBin(const std::string &filePath, nlohmann::json &jsonData) const;
     bool SetOutputName(const std::string &arg);
     bool SetOldMode(const std::string &arg);
