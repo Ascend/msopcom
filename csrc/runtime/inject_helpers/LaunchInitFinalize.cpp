@@ -20,7 +20,6 @@
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "core/HijackedLayerManager.h"
 #include "MemoryDataCollect.h"
-#include "ArgsManager.h"
 #include "utils/InjectLogger.h"
 #include "utils/Protocol.h"
 #include "InteractHelper.h"
@@ -339,6 +338,10 @@ void SanitizerLaunchInit::Init(uint64_t blockDim) {
 
 void SanitizerLaunchInit::InitKernelType() {
     if (InAclNewLaunchCallStack()) {
+        if (hasExplicitParams_) {
+            kernelType_ = params_.kernelType;
+            return;
+        }
         LaunchContextSP launchCtx = LaunchManager::Local().GetLastContext();
         if (launchCtx) {
             const auto &funcContext = launchCtx->GetFuncContext();
@@ -386,7 +389,7 @@ bool SanitizerLaunchInit::AssignGlobalHead() {
     globalHead_.checkParms.dcciCheck = cliConfig.checkDcci;
     globalHead_.checkParms.gmBufferGuardSize = cliConfig.gmBufferGuardSize;
     globalHead_.kernelInfo.kernelType = kernelType_;
-    globalHead_.kernelInfo.kernelParamNum = KernelContext::Instance().GetKernelParamNum();
+    globalHead_.kernelInfo.kernelParamNum = params_.kernelParamNum;
     globalHead_.supportSimt = SupportSimt(deviceType);
     if (peerMemories_.size() > UINT32_MAX) {
         ERROR_LOG("Peer memory count exceeds the online protocol limit.");
@@ -420,8 +423,7 @@ void SanitizerLaunchInit::AssignSimtVfInfo() {
         return;
     }
     // 1. 先赋值ubDynamicSize
-    uint32_t ubDynamicSize = InAclNewLaunchCallStack() ? LaunchManager::Local().GetSimtUbDynamicSize()
-                                                       : KernelContext::Instance().GetSimtUbDynamicSize();
+    const uint32_t ubDynamicSize = params_.simtUbDynamicSize;
     DEBUG_LOG("simtInfo.ubDynamicSize:%u", ubDynamicSize);
     constexpr uint32_t ubDynamicAlignSize = 128;
     globalHead_.simtInfo.ubDynamicSize = CeilByAlignSize<ubDynamicAlignSize>(ubDynamicSize);
@@ -477,10 +479,11 @@ bool SanitizerLaunchInit::BlockHeadsH2D(uint8_t *memInfo) const {
     memInfo += sizeof(globalHead_);
 
     RecordBlockHead recordBlockHead{};
-    if (InAclNewLaunchCallStack()) {
-        recordBlockHead.paraBase.size = ArgsManager::Instance().GetArgsSize();
-    } else {
-        recordBlockHead.paraBase.size = KernelContext::Instance().GetArgsSize();
+    recordBlockHead.paraBase.size = params_.argsSize;
+    if (hasExplicitParams_) {
+        DEBUG_LOG("para base: device=%d launch=%llu init size=%llu", params_.deviceId,
+            static_cast<unsigned long long>(params_.launchId),
+            static_cast<unsigned long long>(recordBlockHead.paraBase.size));
     }
     recordBlockHead.hostMemoryNum = hostMemoryNum_;
     recordBlockHead.peerMemoryNum = peerMemories_.size();
@@ -725,11 +728,12 @@ bool SanitizerLaunchFinalize::SimtEntryD2H() {
     return true;
 }
 
-void SanitizerLaunchFinalize::ReportBlockInfo() {
+void SanitizerLaunchFinalize::ReportBlockInfo(const LaunchRecordParams *params) {
     auto checkBlockId = globalHead_->checkParms.checkBlockId;
     uint64_t totalBlockDim = globalHead_->kernelInfo.totalBlockDim;
     DEBUG_LOG("sanitizer finalize with blockDim: %lu, totalBlockDim: %lu", blockDim_, totalBlockDim);
     bool isReportParaBase{};
+    bool hasSimdRecords{};
     ParaBaseRegister paraBase{};
     for (std::size_t blockIdx = 0; blockIdx < totalBlockDim; ++blockIdx) {
         if (globalHead_->supportSimt && blockIdx == 0U) {
@@ -739,11 +743,11 @@ void SanitizerLaunchFinalize::ReportBlockInfo() {
         if (!BlockHeadD2H(blockIdx)) {
             break;
         }
-
         if (blockHead_->offset == 0 || blockHead_->writeOffset == 0 || blockHead_->recordCount == 0 ||
             blockHead_->recordWriteCount == 0) {
             DEBUG_LOG("no kernel instruction record on subBlock %lu", blockIdx);
         } else {
+            hasSimdRecords = true;
             // 上报ParaBase地址信息
             ReportParaBase(*blockHead_, paraBase, isReportParaBase);
             // 3. copy simd records in block to host
@@ -769,6 +773,19 @@ void SanitizerLaunchFinalize::ReportBlockInfo() {
         SendKernelBlock(body, blockIdx, totalBlockDim);
         ResetOffsetStatus(blockIdx);
     }
+    if (params != nullptr && hasSimdRecords) {
+        const bool paraBaseMissing = !isReportParaBase && params->argsSize != 0;
+        const bool sizeMismatch = isReportParaBase && params->argsSize != paraBase.size;
+        if (paraBaseMissing || sizeMismatch) {
+            WARN_LOG("para base %s: device=%d launch=%llu kernel=%s expectedSize=%u registeredSize=%llu",
+                paraBaseMissing ? "is not registered" : "size mismatch", params->deviceId,
+                static_cast<unsigned long long>(params->launchId), params->kernelName.c_str(), params->argsSize,
+                static_cast<unsigned long long>(paraBase.size));
+        }
+    } else if (params == nullptr && hasSimdRecords && !isReportParaBase) {
+        WARN_LOG("kernel %s has SIMD records but para base is not registered; "
+                 "parameter reads may be misreported as illegal", KernelContext::Instance().GetLaunchName().c_str());
+    }
     // 算子信息上报结束后，free掉para base地址（含隐式参数区）
     if (isReportParaBase) {
         if (IsSimtLaunchCallStack() && paraBase.addr > SIMT_IMPLICIT_PARAM_SIZE) {
@@ -778,21 +795,29 @@ void SanitizerLaunchFinalize::ReportBlockInfo() {
     }
 }
 
-void SanitizerLaunchFinalize::Process() {
+void SanitizerLaunchFinalize::Process(const LaunchRecordParams *params) {
     memInfoHost_ = new uint8_t[blockSize_]; // NOLINT(cppcoreguidelines-owning-memory)
     memInfoHostBackUp_ = memInfoHost_;
     // 1. copy RecordGlobalHead to host
     if (!GlobalHeadD2H()) {
+        if (params != nullptr) {
+            DEBUG_LOG("para base: device=%d launch=%llu finalize skipped: global head read failed", params->deviceId,
+                static_cast<unsigned long long>(params->launchId));
+        }
         return;
     }
 
     // 2. 保存上一个算子的寄存器状态，以供下一个算子继承
     if (!RegistersD2H()) {
+        if (params != nullptr) {
+            DEBUG_LOG("para base: device=%d launch=%llu finalize skipped: register copy failed", params->deviceId,
+                static_cast<unsigned long long>(params->launchId));
+        }
         return;
     }
 
     // 3. report block Info
-    ReportBlockInfo();
+    ReportBlockInfo(params);
 }
 
 SanitizerLaunchFinalize::~SanitizerLaunchFinalize() {

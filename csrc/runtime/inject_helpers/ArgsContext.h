@@ -81,6 +81,7 @@ public:
     virtual ArgsContextSP Clone(void) const = 0;
 
     virtual uint32_t GetLastParamOffset() { return 0; }
+    virtual size_t GetUserArgsSize() const = 0;
 
     virtual bool GetTilingData(std::vector<uint8_t> &data) const { return false; }
 protected:

@@ -79,10 +79,10 @@ void HijackedFuncOfKernelLaunchWithHandleV2::InitParam(void *hdl, const uint64_t
     KernelContext::LaunchEvent event;
     KernelContext::Instance().GetLastLaunchEvent(event);
     this->isSink_ = event.isSink;
-    if (argsInfo != nullptr) { KernelContext::Instance().SetArgsSize(argsInfo->argsSize); }
     if (IsSanitizer()) {
-        if (cfgInfo != nullptr) { KernelContext::Instance().SetSimtUbDynamicSize(cfgInfo->localMemorySize); }
-        KernelContext::Instance().SetKernelParamNum(GetKernelParamNum(argsInfo));
+        recordParams_ = {argsInfo != nullptr ? argsInfo->argsSize : 0U, GetKernelParamNum(argsInfo),
+            cfgInfo != nullptr ? static_cast<uint32_t>(cfgInfo->localMemorySize) : 0U, devId_, launchId_,
+            event.kernelName};
     }
     if (IsOpProf()) {
         this->profObj_ = MakeShared<ProfDataCollect>();
@@ -248,7 +248,7 @@ void HijackedFuncOfKernelLaunchWithHandleV2::SanitizerPre()
                 opMemInfo.inputParamsAddrInfos[0].memInfoSrc, 0x0, false);
         }
     }
-    this->memInfo_ = __sanitizer_init(this->blockDim_);
+    this->memInfo_ = InitSanitizerLaunch(this->blockDim_, &recordParams_);
     if (this->memInfo_) {
         ExpandArgs(&this->newArgsInfo_, this->argsVec_, this->memInfo_, hostInput_, DBITaskConfig::Instance().argsSize_);
     }
@@ -329,7 +329,7 @@ void HijackedFuncOfKernelLaunchWithHandleV2::SanitizerPost()
         KernelContext::Instance().GetLaunchEvent(launchId_, event);
 
         ReportOpMallocInfo(&this->newArgsInfo_, KernelContext::Instance().GetOpMemInfo());
-        __sanitizer_finalize(this->memInfo_, this->blockDim_);
+        FinalizeSanitizerLaunch(this->memInfo_, this->blockDim_, &recordParams_);
         ReportSectionsFree(event.pcStartAddr, sections_);
         ReportOverflowFree(KernelContext::Instance().GetOpMemInfo());
         ReportOpFreeInfo(KernelContext::Instance().GetOpMemInfo());

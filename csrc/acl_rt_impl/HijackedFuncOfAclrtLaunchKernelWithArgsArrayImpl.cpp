@@ -131,7 +131,7 @@ void HijackedFuncOfAclrtLaunchKernelWithArgsArrayImpl::SanitizerPre() {
     }
     ReportKernelSummary(launchCtx_);
     ReportKernelBinary(launchCtx_->GetFuncContext()->GetRegisterContext());
-    memInfo_ = __sanitizer_init(numBlocks_);
+    memInfo_ = InitSanitizerLaunch(numBlocks_, &launchCtx_->GetRecordParams());
     if (memInfo_ == nullptr) {
         return;
     }
@@ -321,10 +321,10 @@ void HijackedFuncOfAclrtLaunchKernelWithArgsArrayImpl::SanitizerPost() {
             auto allocHeaders = GetAllocSectionHeaders(headers);
             auto startPC = funcCtx_->GetStartPC();
             ReportSectionsMalloc(startPC, allocHeaders);
-            __sanitizer_finalize(memInfo_, numBlocks_);
+            FinalizeSanitizerLaunch(memInfo_, numBlocks_, &launchCtx_->GetRecordParams());
             ReportSectionsFree(startPC, allocHeaders);
         } else {
-            __sanitizer_finalize(memInfo_, numBlocks_);
+            FinalizeSanitizerLaunch(memInfo_, numBlocks_, &launchCtx_->GetRecordParams());
         }
 
         ReportOpFreeInfo(LaunchManager::Local().GetCurrentMemInfo());

@@ -39,54 +39,38 @@ LaunchManager &LaunchManager::Local()
 LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
                                                aclrtLaunchKernelCfg *cfg, aclrtArgsHandle argsHandle)
 {
-    const auto &streamInfo = GetOrCreateStreamInfo(stream);
-    LaunchParam param{blockDim, stream, streamInfo.binded, contexts_.size(), cfg};
-    auto argsCtx = ArgsManager::Instance().GetContext(argsHandle);
-    auto funcCtx = FuncManager::Instance().GetContext(funcHandle);
-    if (!argsCtx || !funcCtx) {
-        return nullptr;
-    }
-    auto ctx = make_shared<LaunchContext>(funcCtx, argsCtx, param);
-    contexts_.emplace_back(std::move(ctx));
-    
-    // Handle sanitizer configuration
-    if (IsSanitizer()){
-        if (cfg != nullptr && cfg->attrs != nullptr){
-            SetSimtUbDynamicSize(cfg->attrs->value.localMemorySize);
-        } else {
-            SetSimtUbDynamicSize(0);
-        }
-    }
-    
-    return contexts_.back();
+    return CreateContext(funcHandle, blockDim, stream, cfg, ArgsManager::Instance().GetContext(argsHandle));
 }
 
 LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
                                                aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext)
 {
-    const auto &streamInfo = GetOrCreateStreamInfo(stream);
-    LaunchParam param{blockDim, stream, streamInfo.binded, contexts_.size(), cfg};
+    const uint32_t configuredUb =
+        IsSanitizer() && cfg != nullptr && cfg->attrs != nullptr ? cfg->attrs->value.localMemorySize : 0U;
+    return CreateContext(funcHandle, blockDim, stream, cfg, std::move(argsContext), configuredUb);
+}
+
+LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
+    aclrtLaunchKernelCfg *cfg, ArgsContextSP argsContext, uint32_t simtUbDynamicSize) {
     auto funcCtx = FuncManager::Instance().GetContext(funcHandle);
     if (!argsContext || !funcCtx) {
         return nullptr;
     }
-    auto ctx = make_shared<LaunchContext>(funcCtx, argsContext, param);
-    contexts_.emplace_back(std::move(ctx));
-    
-    // Handle sanitizer configuration
-    if (IsSanitizer()){
-        if (cfg != nullptr && cfg->attrs != nullptr){
-            SetSimtUbDynamicSize(cfg->attrs->value.localMemorySize);
-        } else {
-            SetSimtUbDynamicSize(0);
-        }
+    const bool isSink = GetOrCreateStreamInfo(stream).binded;
+    std::lock_guard<std::mutex> lock(contextsMutex_);
+    LaunchParam param{blockDim, stream, isSink, contexts_.size(), cfg, {}};
+    if (IsSanitizer()) {
+        param.recordParams = {static_cast<uint32_t>(argsContext->GetUserArgsSize()), 0U, simtUbDynamicSize,
+            DeviceContext::Local().GetDeviceId(), param.launchId, funcCtx->GetKernelName(), funcCtx->GetKernelType()};
     }
-    
-    return contexts_.back();
+    auto ctx = make_shared<LaunchContext>(funcCtx, argsContext, param);
+    contexts_.push_back(ctx);
+    return ctx;
 }
 
 LaunchContextSP LaunchManager::GetContext(uint64_t launchId) const
 {
+    std::lock_guard<std::mutex> lock(contextsMutex_);
     if (launchId >= contexts_.size()) {
         return nullptr;
     }
@@ -95,6 +79,7 @@ LaunchContextSP LaunchManager::GetContext(uint64_t launchId) const
 
 LaunchContextSP LaunchManager::GetLastContext() const
 {
+    std::lock_guard<std::mutex> lock(contextsMutex_);
     if (contexts_.empty()) {
         return nullptr;
     }

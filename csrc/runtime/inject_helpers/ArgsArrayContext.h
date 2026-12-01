@@ -59,7 +59,8 @@ public:
     // 连续打包缓冲（供 sanitizer 上报 hostArgs 使用）
     void *GetPackedArgs() { return packedArgs_.empty() ? nullptr : packedArgs_.data(); }
 
-    uint32_t GetPackedArgsSize() const { return static_cast<uint32_t>(packedArgs_.size()); }
+    uint32_t GetPackedArgsSize() const { return static_cast<uint32_t>(GetUserArgsSize()); }
+    size_t GetUserArgsSize() const override { return packedArgs_.size(); }
 
     // 按算子入参序号(1-based)获取该参数在 packedArgs_ 中的字节偏移。
     // ArgsArray 路径无 placeholder，tiling 等参数的位置只能由 meta 解析出的

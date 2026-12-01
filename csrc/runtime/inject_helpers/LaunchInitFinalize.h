@@ -21,6 +21,7 @@
 #include "KernelContext.h"
 #include "RegisterContext.h"
 #include "LaunchContext.h"
+#include "LaunchRecordParams.h"
 #include <vector>
 
 KernelType GetCurrentKernelType(void);
@@ -35,6 +36,7 @@ KernelType GetKernelType(KernelContext::RegisterEvent const &registerEvent,
 class SanitizerLaunchInit {
 public:
     SanitizerLaunchInit() = default;
+    explicit SanitizerLaunchInit(const LaunchRecordParams &params) : params_(params), hasExplicitParams_(true) {}
     ~SanitizerLaunchInit() = default;
     void Init(uint64_t blockDim);
     uint8_t* Process();
@@ -53,6 +55,8 @@ private:
     std::vector<PeerMemoryInfo> peerMemories_; // launch时收集的已授权远端内存快照，复制到设备侧供在线检查使用
     RecordGlobalHead globalHead_{};
     KernelType kernelType_{KernelType::INVALID};
+    LaunchRecordParams params_{};
+    bool hasExplicitParams_{false};
 };
 
 
@@ -66,7 +70,7 @@ public:
     SanitizerLaunchFinalize() = default;
     ~SanitizerLaunchFinalize();
     void Init(const uint8_t *memInfo, uint64_t blockDim);
-    void Process();
+    void Process(const LaunchRecordParams *params = nullptr);
 
 private:
     void UpdateOffsetStatus(uint64_t offset, uint64_t d2HOffsetDiff = 0);
@@ -78,7 +82,7 @@ private:
     bool SimtErrorD2H();
     void UpdateShadowMemoryOffset();
     bool SimtEntryD2H();
-    void ReportBlockInfo();
+    void ReportBlockInfo(const LaunchRecordParams *params);
 
     uint64_t blockDim_{};
     uint64_t blockSize_{};                // host侧需要的blockSize

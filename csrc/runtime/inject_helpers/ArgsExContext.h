@@ -38,6 +38,8 @@ public:
     bool Save(const std::string &outputPath, DumperContext &config, OpMemInfo &memInfo, bool isSink) override;
 
     ArgsContextSP Clone(void) const override;
+    size_t GetUserArgsSize() const override { return argsInfo_.argsSize; }
+
 private:
     rtArgsEx_t argsInfo_;
 };

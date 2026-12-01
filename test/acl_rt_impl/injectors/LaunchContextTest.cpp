@@ -44,6 +44,7 @@ public:
         return true;
     }
     ArgsContextSP Clone() const override { return std::make_shared<SavingArgsContext>(); }
+    size_t GetUserArgsSize() const override { return 0; }
 };
 }
 TEST_F(LaunchContextTest, mock_valid_input_then_test_get_context_method_expect_success)

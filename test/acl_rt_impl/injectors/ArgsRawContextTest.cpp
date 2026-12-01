@@ -266,6 +266,7 @@ TEST(ArgsArrayContextCoverageTest, clone_appends_metadata_without_changing_origi
     auto original = ArgsArrayContext::Create(args, 2, {0, 16}, {sizeof(first), sizeof(second)});
     ASSERT_NE(original, nullptr);
     ASSERT_EQ(original->GetPackedArgsSize(), 20U);
+    EXPECT_EQ(original->GetUserArgsSize(), 20U);
     EXPECT_EQ(*static_cast<uint64_t *>(original->GetArgsArray()[0]), first);
     EXPECT_EQ(*static_cast<uint32_t *>(original->GetArgsArray()[1]), second);
     auto expanded = std::static_pointer_cast<ArgsArrayContext>(original->Clone());
@@ -275,8 +276,10 @@ TEST(ArgsArrayContextCoverageTest, clone_appends_metadata_without_changing_origi
     ASSERT_TRUE(expanded->ExpandArgs(&memInfo, sizeof(memInfo), offset));
     EXPECT_EQ(offset, 24U);
     EXPECT_EQ(expanded->GetPackedArgsSize(), 32U);
+    EXPECT_EQ(expanded->GetUserArgsSize(), 32U);
     EXPECT_EQ(*static_cast<uint64_t *>(expanded->GetArgsArray()[2]), memInfo);
     EXPECT_EQ(original->GetPackedArgsSize(), 20U);
+    EXPECT_EQ(original->GetUserArgsSize(), 20U);
     EXPECT_EQ(original->GetArgsArray()[2], nullptr);
     EXPECT_NE(expanded->GetArgsArray()[0], original->GetArgsArray()[0]);
 }
