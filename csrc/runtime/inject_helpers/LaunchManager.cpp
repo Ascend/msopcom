@@ -21,6 +21,7 @@
 #include "FuncManager.h"
 #include "DeviceContext.h"
 #include "core/FuncSelector.h"
+#include "core/InjectionShutdown.h"
 
 using namespace std;
 
@@ -53,10 +54,14 @@ thread_local uint32_t LaunchManager::simtUbBound_{UB_BOUND_NONE};
 LaunchManager &LaunchManager::Local()
 {
     int32_t deviceId = DeviceContext::Local().GetDeviceId();
-    static unordered_map<int32_t, LaunchManager> insts;
-    static mutex mtx;
-    lock_guard<mutex> guard(mtx);
-    return insts[deviceId];
+    struct LocalManagers {
+        mutex mtx;
+        unordered_map<int32_t, LaunchManager> instances;
+        func_injection::InjectionShutdownGuard shutdown;
+    };
+    static LocalManagers managers;
+    lock_guard<mutex> guard(managers.mtx);
+    return managers.instances[deviceId];
 }
 
 LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,

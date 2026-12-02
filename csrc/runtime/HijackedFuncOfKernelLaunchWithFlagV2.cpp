@@ -307,15 +307,18 @@ rtError_t HijackedFuncOfKernelLaunchWithFlagV2::Call(const void *stubFunc, uint3
 void HijackedFuncOfKernelLaunchWithFlagV2::SanitizerPost()
 {
     if ((this->memInfo_ || isSink_) && !this->skipSanitizer_) {
-        // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(this->stm_);
-
-        MemoryGuard::Instance().CheckAllMemGuard();
-
         if (isSink_) {
+            // sink 仅登记异步 dump，不回传指令块，不能建立普通 kernel 回传组。
+            SyncStreamWithInterrupt(this->stm_);
+            MemoryGuard::Instance().CheckAllMemGuard();
             KernelDumper::Instance().LaunchDumpTask(stm_);
             return;
         }
+
+        // wait for kernel execution done, and catch potential exception
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(this->stm_));
+
+        MemoryGuard::Instance().CheckAllMemGuard();
 
         KernelContext::LaunchEvent event;
         KernelContext::Instance().GetLaunchEvent(launchId_, event);

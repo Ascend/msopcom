@@ -20,6 +20,7 @@
 #include "utils/InjectLogger.h"
 #include "utils/signal.h"
 #include "SyncStreamWithInterrupt.h"
+#include "LocalDevice.h"
 #include "utils/FileSystem.h"
 namespace {
 
@@ -68,9 +69,26 @@ aclError SyncStreamWithInterrupt(aclrtStream stream) {
     return ret;
 }
 
+KernelReportScope::KernelReportScope(aclError syncResult) {
+    if (syncResult == ACL_SUCCESS) {
+        auto &connection = LocalDevice::Local();
+        if (connection.BeginKernelReport()) {
+            connection_ = &connection;
+        }
+    }
+}
+
+KernelReportScope::~KernelReportScope() {
+    if (connection_ != nullptr) {
+        connection_->EndKernelReport();
+    }
+}
+
 void ExitAfterProcess(void) {
     // 若当前 kernel 已经被 Ctrl-C，则在处理完当前 kernel 数据后直接退出
     if (g_killRunningKernel) {
+        // 后处理已完成，先结束当前回传组；SIGINT 默认终止不会执行作用域析构
+        LocalProcess::EndCurrentKernelReport();
         // DBITaskConfig 为 thread_local，各下发线程的 tmp 根目录统一登记在进程级
         // TempFileCleaner，退出前按快照全量清理（keep 的目录按原语义保留），否则
         // 其他线程的 tmp_<pid>_<timestamp> 目录会残留（issue #84）

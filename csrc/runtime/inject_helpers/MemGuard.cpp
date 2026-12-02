@@ -208,7 +208,7 @@ void MemoryGuard::GenGMAddrErr(const GuardBlockInfo &blockInfo) const
     gmRecord.outAddr = gmRecord.userAddr + gmRecord.userSize + blockInfo.backErrStart;
     gmRecord.outSize = blockInfo.backErrBytes;
 
-    LocalDevice::Local().Notify(Serialize(gmHead, gmRecord));
+    LocalDevice::Local().NotifyKernelReport(Serialize(gmHead, gmRecord));
 }
 
 size_t MemoryGuard::GetTotalSize(size_t userSize)

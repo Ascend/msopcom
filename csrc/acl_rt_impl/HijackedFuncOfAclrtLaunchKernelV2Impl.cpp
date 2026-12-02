@@ -271,7 +271,7 @@ void HijackedFuncOfAclrtLaunchKernelV2Impl::SanitizerPost()
             return;
         }
 
-        SyncStreamWithInterrupt(stream_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(stream_));
 
         MemoryGuard::Instance().CheckAllMemGuard();
 

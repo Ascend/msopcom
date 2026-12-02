@@ -70,7 +70,8 @@ public:
     SanitizerLaunchFinalize() = default;
     ~SanitizerLaunchFinalize();
     void Init(const uint8_t *memInfo, uint64_t blockDim);
-    void Process(const LaunchRecordParams *params = nullptr);
+    // 全部块回传且末块交互成功时返回true，失败仍执行已有资源清理
+    bool Process(const LaunchRecordParams *params = nullptr);
 
 private:
     void UpdateOffsetStatus(uint64_t offset, uint64_t d2HOffsetDiff = 0);
@@ -82,7 +83,7 @@ private:
     bool SimtErrorD2H();
     void UpdateShadowMemoryOffset();
     bool SimtEntryD2H();
-    void ReportBlockInfo(const LaunchRecordParams *params);
+    bool ReportBlockInfo(const LaunchRecordParams *params);
 
     uint64_t blockDim_{};
     uint64_t blockSize_{};                // host侧需要的blockSize

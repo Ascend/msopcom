@@ -23,11 +23,26 @@
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "core/FuncSelector.h"
 #undef private
+#include "utils/Protocol.h"
+#include "utils/Serialize.h"
 
 #include <gtest/gtest.h>
 #include <future>
 #include <chrono>
 #include "mockcpp/mockcpp.hpp"
+
+namespace {
+std::string *g_capturedGMReport = nullptr;
+
+ssize_t CaptureGMKernelReport(LocalProcess *, std::string message)
+{
+    const auto sent = static_cast<ssize_t>(message.size());
+    if (g_capturedGMReport != nullptr) {
+        *g_capturedGMReport = std::move(message);
+    }
+    return sent;
+}
+}
 
 aclError MemcpyStub(void *dst, size_t destMax, const void *src, size_t count, aclrtMemcpyKind kind)
 {
@@ -105,6 +120,38 @@ TEST(MemGuardTestSuit, memGuard_test_set_guard_pattern)
     MemoryGuard::Instance().SetGuardPattern(0xFF);
     MemoryGuard::Instance().GetGuardPattern(pattern);
     ASSERT_EQ(pattern, 0xFF);
+}
+
+// 测试场景：MemoryGuard 生成 GM 地址越界告警
+// 测试预期：告警通过 NotifyKernelReport 归入当前 kernel 回传组，内容保持正确
+TEST(MemGuardTestSuit, gen_gm_addr_error_uses_kernel_report_channel)
+{
+    LocalDevice::Local(CommType::MEMORY);
+    std::string message;
+    g_capturedGMReport = &message;
+    MOCKER(&LocalProcess::NotifyKernelReport).expects(once()).will(invoke(&CaptureGMKernelReport));
+    MOCKER(&LocalProcess::Notify).expects(never());
+
+    GuardBlockInfo info{};
+    info.realPtr = reinterpret_cast<void *>(0x1000);
+    info.userSize = 64;
+    info.frontGuardSize = 16;
+    info.backErrStart = 3;
+    info.backErrBytes = 2;
+    MemoryGuard::Instance().GenGMAddrErr(info);
+
+    g_capturedGMReport = nullptr;
+    GlobalMockObject::verify();
+    ASSERT_EQ(message.size(), sizeof(PacketHead) + sizeof(GMAddrOutOfBoundRecord));
+    PacketHead head{};
+    GMAddrOutOfBoundRecord record{};
+    ASSERT_TRUE(Deserialize(message, head));
+    ASSERT_TRUE(Deserialize(message.substr(sizeof(PacketHead)), record));
+    EXPECT_EQ(head.type, PacketType::GM_ADDR_OUT_OF_BOUND_RECORD);
+    EXPECT_EQ(record.userAddr, 0x1010U);
+    EXPECT_EQ(record.userSize, 64U);
+    EXPECT_EQ(record.outAddr, 0x1053U);
+    EXPECT_EQ(record.outSize, 2U);
 }
 
 TEST(MemGuardTestSuit, memGuard_test_fill_and_check_guard)

@@ -35,6 +35,20 @@ void BindSigIntHandler(void);
  */
 aclError SyncStreamWithInterrupt(aclrtStream stream);
 
+class LocalProcess;
+
+// 覆盖同步后的辅助登记、finalize 和清理；提前返回也结束组，避免留下新组空洞
+class KernelReportScope {
+public:
+    explicit KernelReportScope(aclError syncResult);
+    ~KernelReportScope();
+    KernelReportScope(const KernelReportScope &) = delete;
+    KernelReportScope &operator=(const KernelReportScope &) = delete;
+
+private:
+    LocalProcess *connection_{}; // 仅持有成功建组的设备连接，生命周期由进程管理
+};
+
 /**
  * kernel 被 SIGINT 终止后的后续处理流程。应在后处理之后调用以保证处理完成进程立即退出
  */

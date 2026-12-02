@@ -465,7 +465,7 @@ void HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl::SanitizerPost()
         }
 
         // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(stream_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(stream_));
 
         // 内存上报放在下发之后：tiling 指针此时已由 runtime 写入 hostArgs，
         // 上报拿到的是真实设备地址；记录仍归属本次 launch，回放时排在访问记录之前。

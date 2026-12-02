@@ -491,7 +491,12 @@ void ReportMalloc(uint64_t addr, uint64_t size, MemInfoSrc memInfoSrc, MemInfoDe
     record.infoDesc = memInfoDesc;
     record.paramsNo = paramsNo;
     MemoryManage::Instance().CacheMemory<MemoryOpType::MALLOC>(record.dstAddr, record.infoSrc, record.memSize);
-    LocalDevice::Local().Notify(Serialize(head, record));
+    // 本次 launch 合成的辅助记录随回放归组，保留 EXTRA 的 DFX 内存语义。
+    if (memInfoSrc == MemInfoSrc::BYPASS || memInfoSrc == MemInfoSrc::EXTRA) {
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
+    } else {
+        LocalDevice::Local().Notify(Serialize(head, record));
+    }
 }
 
 void ReportFree(uint64_t addr, MemInfoSrc memInfoSrc, MemInfoDesc memInfoDesc, uint64_t paramsNo)
@@ -504,7 +509,12 @@ void ReportFree(uint64_t addr, MemInfoSrc memInfoSrc, MemInfoDesc memInfoDesc, u
     record.infoDesc = memInfoDesc;
     record.paramsNo = paramsNo;
     MemoryManage::Instance().CacheMemory<MemoryOpType::FREE>(record.dstAddr, record.infoSrc);
-    LocalDevice::Local().Notify(Serialize(head, record));
+    // 本次 launch 合成的辅助记录随回放归组，保留 EXTRA 的 DFX 内存语义。
+    if (memInfoSrc == MemInfoSrc::BYPASS || memInfoSrc == MemInfoSrc::EXTRA) {
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
+    } else {
+        LocalDevice::Local().Notify(Serialize(head, record));
+    }
 }
 
 void ReportMemset(uint64_t addr, uint64_t size, MemInfoSrc memInfoSrc, MemInfoDesc memInfoDesc, uint64_t paramsNo)
@@ -517,7 +527,12 @@ void ReportMemset(uint64_t addr, uint64_t size, MemInfoSrc memInfoSrc, MemInfoDe
     record.memSize = size;
     record.infoDesc = memInfoDesc;
     record.paramsNo = paramsNo;
-    LocalDevice::Local().Notify(Serialize(head, record));
+    // 本次 launch 合成的辅助记录随回放归组，保留 EXTRA 的 DFX 内存语义。
+    if (memInfoSrc == MemInfoSrc::BYPASS || memInfoSrc == MemInfoSrc::EXTRA) {
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
+    } else {
+        LocalDevice::Local().Notify(Serialize(head, record));
+    }
 }
 
 void ReportOpMallocInfo(const rtArgsEx_t *const argsInfo, KernelContext::OpMemInfo &opMemInfo)
@@ -735,11 +750,11 @@ void ReportSectionsMalloc(uint64_t pcStartAddr, std::vector<Elf64_Shdr> const &h
         record.memSize = header.sh_size;
         record.infoDesc = MemInfoDesc::SECTION;
         MemoryManage::Instance().CacheMemory<MemoryOpType::MALLOC>(record.dstAddr, record.infoSrc, record.memSize);
-        LocalDevice::Local().Notify(Serialize(head, record));
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
 
         // 需要通过 memset 将这片内存标记为已初始化的状态，防止初始化检测产生误报
         record.type = MemOpType::STORE;
-        LocalDevice::Local().Notify(Serialize(head, record));
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
     }
 }
 
@@ -763,7 +778,7 @@ void ReportSectionsFree(uint64_t pcStartAddr, std::vector<Elf64_Shdr> const &hea
         record.dstAddr = pcStartAddr + header.sh_addr;
         record.infoDesc = MemInfoDesc::SECTION;
         MemoryManage::Instance().CacheMemory<MemoryOpType::FREE>(record.dstAddr, record.infoSrc);
-        LocalDevice::Local().Notify(Serialize(head, record));
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
     }
 }
 

@@ -254,5 +254,7 @@ void FinalizeSanitizerLaunch(uint8_t *memInfo, uint64_t blockDim, const LaunchRe
     }
     SanitizerLaunchFinalize launchFinalize;
     launchFinalize.Init(memInfo, blockDim);
-    launchFinalize.Process(params);
+    if (launchFinalize.Process(params)) {
+        LocalDevice::Local().CompleteKernelReport();
+    }
 }
