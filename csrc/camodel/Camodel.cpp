@@ -27,11 +27,12 @@
 #include "core/FunctionLoader.h"
 #include "CamodelHelper.h"
 #include "CamodelRawInstrDumper.h"
+#include "UbReqLogAdapter.h"
 
 #define LOAD_FUNCTION_BODY(soName, funcName, ...) \
     FUNC_BODY(soName, funcName, Origin, CAMOLDEL_ERROR_INTERNAL_ERROR, __VA_ARGS__)
 
-constexpr int LOG_TYPE = 6;
+constexpr int LOG_TYPE = static_cast<int>(DvcLogType::DVC_UB_REQ_LOG) + 1;
 const char *const SO_NAME = "pem_davinci";
 
 int DvcSetLogLevelOrigin(const uint32_t filePrintLevel, const uint32_t screenPrintLevel, const uint32_t flushLevel) {
@@ -189,6 +190,26 @@ void InstrLogV2(uint64_t time, const DvcInstrLogEntryV2_t *instrLog) {
     ForwardInstrLogV2(time, instrLog, ProfPacketType::INSTR_LOG, RawInstrCallbackType::COMPLETE);
 }
 
+std::atomic<bool> ubLogLoss{false};
+
+void UbReqLog(uint64_t time, const DvcUbReqLogEntry_t *source) {
+    if (!CamodelHelper::Instance().IsEnable()) {
+        return;
+    }
+    Common::DvcUbReqLog log{};
+    if (!Common::ConvertUbReqLog(time, source, log)) {
+        // Preserve loss independently of the rejected event and its potentially invalid core.
+        ubLogLoss = true;
+        return;
+    }
+    auto message = MakeUnique<CaLogMessageHolder<Common::DvcUbReqLog>>(std::move(log), ProfPacketType::UB_REQ_LOG);
+    if (message == nullptr) {
+        ubLogLoss = true;
+        return;
+    }
+    CamodelHelper::Instance().SendCaLog(std::move(message));
+}
+
 void MteLog(uint64_t time, const DvcMteLogEntry_t *mteLog) {
     if (!CamodelHelper::Instance().IsEnable()) {
         return;
@@ -278,6 +299,9 @@ void GetSimulatorLogWithoutDump() {
     if (isAscend950 || isAscend960) {
         dvcLogCbFnUnion[static_cast<uint32_t>(DvcLogType::DVC_INSTR_POPPED_LOG)].instrLogCbV2 = InstrPoppedLogV2;
         dvcLogCbFnUnion[static_cast<uint32_t>(DvcLogType::DVC_INSTR_LOG)].instrLogCbV2 = InstrLogV2;
+        if (isAscend950) {
+            dvcLogCbFnUnion[static_cast<uint32_t>(DvcLogType::DVC_UB_REQ_LOG)].ubReqLogCb = UbReqLog;
+        }
     } else {
         dvcLogCbFnUnion[static_cast<uint32_t>(DvcLogType::DVC_INSTR_POPPED_LOG)].instrLogCb = InstrPoppedLog;
         dvcLogCbFnUnion[static_cast<uint32_t>(DvcLogType::DVC_INSTR_LOG)].instrLogCb = InstrLog;
@@ -289,6 +313,9 @@ void GetSimulatorLogWithoutDump() {
     }
     for (uint32_t i = 0; i < LOG_TYPE; i++) {
         if (!ProfConfig::Instance().IsEnablePmSampling() && i == static_cast<uint32_t>(DvcLogType::DVC_MTE_LOG)) {
+            continue;
+        }
+        if (!isAscend950 && i == static_cast<uint32_t>(DvcLogType::DVC_UB_REQ_LOG)) {
             continue;
         }
         if (i == static_cast<uint32_t>(DvcLogType::DVC_IFU_LOG)) {
@@ -307,6 +334,25 @@ void GetSimulatorLogWithoutDump() {
     ProfConfig::Instance().SetLogTransFlag(true);
     DEBUG_LOG("Dlopen ca-model log translate interface success");
 }
+}
+
+void Common::ResetUbLogLoss()
+{
+    ubLogLoss = false;
+}
+
+bool Common::ReportUbLogLoss(bool inputComplete)
+{
+    const bool rejected = ubLogLoss.exchange(false);
+    if (inputComplete && !rejected) {
+        return true;
+    }
+    DvcUbReqLog log{};
+    log.version = 1;
+    // Report rejected callback data before the shared PROF_FINISH notification.
+    log.kind = UbReqLogKind::LOSS;
+    ProfPacketHead head{ProfPacketType::UB_REQ_LOG, static_cast<uint32_t>(sizeof(log))};
+    return ProfConfig::Instance().SendMsg(Serialize(head, log));
 }
 
 void CamodelCtor() {

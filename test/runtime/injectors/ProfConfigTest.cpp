@@ -148,6 +148,30 @@ TEST(ProfConfigTest, get_block_for_dbi_expect_return_correct_value)
     GlobalMockObject::verify();
 }
 
+TEST(ProfConfigTest, log_start_requires_full_frame_and_success_reply)
+{
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    auto &config = ProfConfig::Instance();
+    EXPECT_FALSE(config.RequestLogTranslate("", std::string(4096, 'x')));
+    const size_t size = sizeof(ProfPacketHead) + sizeof(CollectLogStart);
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(size_t{0})).then(returnValue(size));
+    std::string reply = "SUC";
+    MOCKER(&LocalProcess::Wait).stubs().with(outBound(reply), any()).will(returnValue(3));
+    EXPECT_FALSE(config.RequestLogTranslate("/tmp", "kernel"));
+    EXPECT_TRUE(config.RequestLogTranslate("/tmp", "kernel"));
+    GlobalMockObject::verify();
+}
+
+TEST(ProfConfigTest, send_failure_reports_status_without_disabling_later_messages)
+{
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    auto &config = ProfConfig::Instance();
+    MOCKER(&LocalProcess::Notify).expects(exactly(2)).will(returnValue(0)).then(returnValue(4));
+    EXPECT_FALSE(config.SendMsg("frame"));
+    EXPECT_TRUE(config.SendMsg("next"));
+    GlobalMockObject::verify();
+}
+
 /**
  * | 用例集 | ProfConfigTest
  * |测试函数| ProfConfig::GetInstrTimelinePipe()

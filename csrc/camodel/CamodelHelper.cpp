@@ -15,6 +15,7 @@
  * ------------------------------------------------------------------------- */
 
 #include "CamodelHelper.h"
+#include <new>
 
 void CamodelHelper::SendCaLog(std::unique_ptr<DataHolderBase> data) {
     std::lock_guard<std::mutex> lock(mtx_);
@@ -35,7 +36,19 @@ void CamodelHelper::PopMessage() {
             }
             data = std::move(queue_.front());
             queue_.pop();
+            sending_ = true;
         }
-        ProfConfig::Instance().SendMsg(data->SerializeMessage());
+        bool sent = false;
+        try {
+            sent = ProfConfig::Instance().SendMsg(data->SerializeMessage());
+        } catch (const std::bad_alloc &) {
+            // Serialization is part of delivery and can also allocate.
+        }
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            sendFailed_ = sendFailed_ || !sent;
+            sending_ = false;
+            cv_.notify_all();
+        }
     }
 }

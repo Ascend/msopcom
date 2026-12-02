@@ -39,6 +39,31 @@ inline const char *GetDvcSubCoreName(uint32_t subCoreId) {
     }
 }
 
+// LOSS reports rejected data; normal completion uses the shared PROF_FINISH notification.
+// LOSS payload fields are otherwise unused; dump record counts count received events only.
+enum class UbReqLogKind : uint32_t { REQUEST, GRANT, BANK, CONFLICT, DONE, LOSS };
+// Version 1 pointer-free UB payload. Sender and receiver include this shared definition.
+// Packet type 40 is fixed in Protocol.h; existing packet IDs and reserved gaps are not renumbered.
+struct DvcUbReqLog {
+    uint64_t time;
+    uint64_t reqId;
+    uint64_t instrId;
+    uint64_t pc;
+    uint64_t addr;
+    uint64_t grantSize;
+    uint32_t version;
+    uint32_t coreId;
+    uint32_t subCoreId;
+    uint32_t bg;
+    uint32_t bank;
+    uint32_t masterId;
+    uint32_t uopSize;
+    uint32_t uopCount;
+    UbReqLogKind kind;
+    char instrName[64];
+    char description[64];
+};
+
 // POD payloads shared by the Camodel injection library and the msopprof receiver.
 struct DvcMteLog {
     uint64_t time;

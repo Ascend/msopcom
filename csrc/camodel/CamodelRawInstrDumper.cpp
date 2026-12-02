@@ -47,6 +47,8 @@ void WriteSingleLine(std::ofstream &output, const char *value) {
         ++value;
     }
 }
+
+
 }
 
 CamodelRawInstrDumper &CamodelRawInstrDumper::Instance() {
@@ -77,13 +79,11 @@ bool CamodelRawInstrDumper::OpenOutputLocked(const std::string &outputPath) {
     std::ofstream &output = result.first->second;
     output.open(outputPath, std::ios::out | std::ios::trunc);
     if (!output.is_open()) {
-        outputs_.erase(result.first);
-        WarnWriteFailureLocked("open output file failed");
+        WarnWriteFailureLocked("open output file failed; sub-core dump is incomplete");
         return false;
     }
     if (!Chmod(outputPath, SAVE_DATA_FILE_AUTHORITY)) {
         output.close();
-        outputs_.erase(outputPath);
         RemoveAll(outputPath);
         WarnWriteFailureLocked("set output file permission failed");
         return false;
@@ -96,7 +96,17 @@ bool CamodelRawInstrDumper::EnsureCoreFilesLocked(uint32_t coreId, const std::st
         JoinPath({outputDir_, GetDumpFileName(coreId, subCoreName, RawInstrCallbackType::COMPLETE)});
     const std::string poppedPath =
         JoinPath({outputDir_, GetDumpFileName(coreId, subCoreName, RawInstrCallbackType::POPPED)});
-    return OpenOutputLocked(completePath) && OpenOutputLocked(poppedPath);
+    if (OpenOutputLocked(completePath) && OpenOutputLocked(poppedPath)) {
+        return true;
+    }
+    // Keep closed entries until the next Start: neither file may be reopened and truncated.
+    for (const auto &path : {completePath, poppedPath}) {
+        auto iter = outputs_.find(path);
+        if (iter != outputs_.end() && iter->second.is_open()) {
+            iter->second.close();
+        }
+    }
+    return false;
 }
 
 void CamodelRawInstrDumper::Record(RawInstrCallbackType type, const Common::DvcInstrLogV2 &entry) {
@@ -131,13 +141,15 @@ void CamodelRawInstrDumper::Record(RawInstrCallbackType type, const Common::DvcI
     }
     output << '\n';
     if (!output.good()) {
-        WarnWriteFailureLocked("write output file failed");
+        WarnWriteFailureLocked("write output file failed; sub-core dump is incomplete");
         output.close();
-        outputs_.erase(iter);
+        EnsureCoreFilesLocked(entry.coreId, subCoreName);
     }
 }
 
-void CamodelRawInstrDumper::Stop() {
+
+void CamodelRawInstrDumper::Stop()
+{
     std::lock_guard<std::mutex> lock(mutex_);
     StopLocked();
 }
@@ -148,6 +160,9 @@ void CamodelRawInstrDumper::StopLocked() {
         if (item.second.is_open()) {
             item.second.flush();
             item.second.close();
+            if (!item.second) {
+                WarnWriteFailureLocked("close callback dump failed");
+            }
         }
     }
     outputs_.clear();
@@ -160,8 +175,8 @@ void CamodelRawInstrDumper::WarnWriteFailureLocked(const char *reason) {
     }
     ++warningCount_;
     if (warningCount_ == WRITE_WARNING_LIMIT) {
-        WARN_LOG("Save Ascend950 instruction callback dump failed: %s. Further warnings will be suppressed", reason);
+        WARN_LOG("Save Ascend950 callback dump failed: %s. Further warnings will be suppressed", reason);
         return;
     }
-    WARN_LOG("Save Ascend950 instruction callback dump failed: %s", reason);
+    WARN_LOG("Save Ascend950 callback dump failed: %s", reason);
 }

@@ -350,8 +350,8 @@ aclError HijackedFuncOfAclrtLaunchKernelV2Impl::Post(aclError ret)
     }
     if (IsOpProf() && profObj_) {
         if (ProfConfig::Instance().IsSimulator()) {
-            aclrtSynchronizeStreamImplOrigin(stream_);
-            profObj_->ProfData();
+            const auto syncRet = aclrtSynchronizeStreamImplOrigin(stream_);
+            profObj_->ProfData(syncRet == ACL_SUCCESS);
         } else {
             ProfPost();
         }

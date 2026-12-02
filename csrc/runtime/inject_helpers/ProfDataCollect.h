@@ -49,7 +49,7 @@ public:
     static bool SaveObject(const void *hdl);
     static bool SaveObject(const RegisterContextSP &ctx);
     void ProfInit(const void *hdl, const void *stubFunc = nullptr, bool type = true) const;
-    bool ProfData() const; // simulator
+    bool ProfData(bool executionSucceeded = true) const; // simulator
     bool ProfData(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc); // device
     bool InstrProfData(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc);
     void GenBBcountFile(uint64_t regId, uint64_t memSize, uint8_t *memInfo) const;

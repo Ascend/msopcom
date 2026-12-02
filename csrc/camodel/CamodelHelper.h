@@ -59,16 +59,18 @@ public:
     }
 
     void SendCaLog(std::unique_ptr<DataHolderBase> data);
-    void Enable() { enable_ = true; }
+    void Enable() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        sendFailed_ = false;
+        enable_ = true;
+    }
     void Disable() { enable_ = false; }
     bool IsEnable() const { return enable_; }
 
-    void SendSync() {
+    bool SendSync() {
         std::unique_lock<std::mutex> lock(mtx_);
-        if (queue_.empty()) {
-            return;
-        }
-        cv_.wait(lock, [this] { return queue_.empty(); });
+        cv_.wait(lock, [this] { return queue_.empty() && !sending_; });
+        return !sendFailed_;
     }
 
 private:
@@ -88,6 +90,8 @@ private:
     std::atomic<bool> enable_{false};
     std::mutex mtx_;
     std::queue<std::unique_ptr<DataHolderBase>> queue_;
+    bool sending_ = false;
+    bool sendFailed_ = false;
     std::condition_variable cv_;
 };
 

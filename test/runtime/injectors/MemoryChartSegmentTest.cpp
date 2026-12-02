@@ -68,9 +68,10 @@ aclError WriteBlockMemory(void *dst, size_t, const void *src, size_t count, aclr
     return ACL_SUCCESS;
 }
 
-void CaptureSentMessage(ProfConfig *, const std::string &msg)
+bool CaptureSentMessage(ProfConfig *, const std::string &msg)
 {
     gSentMessages.push_back(msg);
+    return true;
 }
 
 void WriteSegment(uint8_t *block, uint64_t layoutId, uint64_t segIdx, uint64_t count, uint64_t length,

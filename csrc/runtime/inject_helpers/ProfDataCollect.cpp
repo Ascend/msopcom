@@ -46,6 +46,7 @@
 #include "DBITask.h"
 #include "camodel/CamodelHelper.h"
 #include "camodel/CamodelRawInstrDumper.h"
+#include "camodel/UbReqLogAdapter.h"
 #include "runtime/inject_helpers/RegisterContext.h"
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "profapi/ProfOriginal.h"
@@ -110,7 +111,7 @@ public:
     explicit DataCollect(const LaunchContextSP &ctx, bool isInitOutput = true);
     virtual bool ProfData(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc) { return false; }
     virtual bool InstrProfData(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc) { return false; }
-    virtual bool ProfData() { return false; }
+    virtual bool ProfData(bool executionSucceeded) { return false; }
 
     virtual void ProfInit(const void *hdl, const void *stubFunc, bool type) {};
 
@@ -178,7 +179,7 @@ public:
     virtual ~DataCollectWithSimulator() = default;
     explicit DataCollectWithSimulator(const LaunchContextSP &ctx) : DataCollect(ctx) {};
     void ProfInit(const void *hdl, const void *stubFunc, bool type) override;
-    bool ProfData() override { return HandleDumpLogAfterLaunch(); }
+    bool ProfData(bool executionSucceeded) override { return HandleDumpLogAfterLaunch(executionSucceeded); }
 
     static bool SaveObject(const KernelHandle *hdl);
     static bool SaveObject(const RegisterContextSP &ctx);
@@ -187,7 +188,7 @@ private:
     bool MakeCaFileReadable(const std::string &filePath) const;
     void CopyAiCoreBinFile(const KernelHandle *hdl);
     void ClearCaFile(const std::string &fileName) const;
-    bool HandleDumpLogAfterLaunch();
+    bool HandleDumpLogAfterLaunch(bool executionSucceeded);
 };
 class DataCollectInDevice : public DataCollect {
 public:
@@ -460,12 +461,15 @@ void DataCollectWithSimulator::ProfInit(const void *hdl, const void *stubFunc, b
     }
     // 需要先复制aicore.o到dump下
     if (GetEnv("ENABLE_CA_LOG_TRANS") == "true") {
+        CamodelHelper::Instance().Disable();
         if (ProfConfig::Instance().IsEnableLogTrans()) {
-            if (GetEnv(ENABLE_CA_RAW_INSTR_DUMP_ENV) == "true") {
-                CamodelRawInstrDumper::Instance().Start(outputPath_);
+            if (ProfConfig::Instance().RequestLogTranslate(outputPath_, kernelName_)) {
+                Common::ResetUbLogLoss();
+                if (GetEnv(ENABLE_CA_RAW_INSTR_DUMP_ENV) == "true") {
+                    CamodelRawInstrDumper::Instance().Start(outputPath_);
+                }
+                CamodelHelper::Instance().Enable();
             }
-            CamodelHelper::Instance().Enable();
-            ProfConfig::Instance().RequestLogTranslate(outputPath_, kernelName_);
         } else {
             ProfConfig::Instance().RequestLogTranslate("", "");
         }
@@ -527,12 +531,17 @@ void DataCollectWithSimulator::ClearCaFile(const std::string &fileName) const {
     file.close();
 }
 
-bool DataCollectWithSimulator::HandleDumpLogAfterLaunch() {
+bool DataCollectWithSimulator::HandleDumpLogAfterLaunch(bool executionSucceeded) {
     using namespace std::experimental::filesystem;
     const bool isLogTransEnabled = ProfConfig::Instance().IsEnableLogTrans();
     if (isLogTransEnabled && CamodelHelper::Instance().IsEnable()) {
-        CamodelHelper::Instance().SendSync();
-        ProfConfig::Instance().NotifyStopTransLog();
+        const bool delivered = CamodelHelper::Instance().SendSync();
+        CamodelHelper::Instance().Disable();
+        if (Common::ReportUbLogLoss(executionSucceeded && delivered)) {
+            ProfConfig::Instance().NotifyStopTransLog();
+        } else {
+            WARN_LOG("Log collection is incomplete: failed to deliver loss status; normal finish was not sent");
+        }
     }
     CamodelRawInstrDumper::Instance().Stop();
     std::string tmpDumpPath = SharedRecord::Instance().GetTmpDumpPath();
@@ -1488,7 +1497,7 @@ bool ProfDataCollect::ProfData(rtStream_t stream, const std::function<bool(void)
     return dataCollect_->ProfData(stream, kernelLaunchFunc);
 }
 
-bool ProfDataCollect::ProfData() const { return dataCollect_->ProfData(); }
+bool ProfDataCollect::ProfData(bool executionSucceeded) const { return dataCollect_->ProfData(executionSucceeded); }
 
 void ProfDataCollect::ProfInit(const void *hdl, const void *stubFunc, bool type) const {
     dataCollect_->ProfInit(hdl, stubFunc, type);

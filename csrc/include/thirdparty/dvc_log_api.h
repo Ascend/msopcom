@@ -351,6 +351,41 @@ typedef struct DvcIfuLogEntry {
     } data;
 } DvcIfuLogEntry_t;
 
+// UB request ABI supplied by the simulator team. Registration value 6 was
+// verified against b030 Ascend950PR_9599; confirm the full header for release.
+typedef struct DvcUbReqLogEntry {
+    uint32_t core_id;
+    uint32_t sub_core_id;
+    const char *op;
+    union DataT {
+        struct ReqT {
+            uint64_t req_id;
+            uint64_t instr_id;
+            const char *instr_name;
+            const char *master;
+            uint32_t master_id;
+            uint64_t pc;
+        } req;
+        struct GrantT {
+            uint64_t req_id;
+            const char *grt_type;
+            uint32_t uop_size;
+            uint32_t uop_cnt;
+            uint64_t grant_size;
+        } grant;
+        struct BankT {
+            uint64_t req_id;
+            uint64_t addr;
+            uint32_t bank;
+            uint32_t bg;
+        } bank;
+        struct CfltT {
+            uint64_t req_id;
+            const char *cflt_type;
+        } cflt;
+    } data;
+} DvcUbReqLogEntry_t;
+
 // Callback function types
 // Arguments: time, entry
 typedef void (*DvcInstrLogCb_t)(uint64_t, const DvcInstrLogEntry_t*);
@@ -359,6 +394,7 @@ typedef void (*DvcMteLogCb_t)(uint64_t, const DvcMteLogEntry_t*);
 typedef void (*DvcIcacheLogCb_t)(uint64_t, const DvcIcacheLogEntry_t*);
 typedef void (*DvcIfuLogCb_t)(uint64_t, const DvcIfuLogEntry_t*);
 typedef void (*DvcCcuLogCb_t)(uint64_t, const DvcCcuLogEntry_t*);
+typedef void (*DvcUbReqLogCb_t)(uint64_t, const DvcUbReqLogEntry_t *);
 
 typedef enum DvcLogType {
     DVC_INSTR_POPPED_LOG = 0,
@@ -367,6 +403,7 @@ typedef enum DvcLogType {
     DVC_ICACHE_LOG = 3,
     DVC_IFU_LOG = 4,
     DVC_CCU_LOG = 5,
+    DVC_UB_REQ_LOG = 6,
     DVC_UNDEF = 0xff
 } DvcLogType_t;
 
@@ -377,6 +414,7 @@ typedef union DvcLogCbFnUnion {
     DvcIcacheLogCb_t icacheLogCb;
     DvcIfuLogCb_t ifuLogCb;
     DvcCcuLogCb_t ccuLogCb;
+    DvcUbReqLogCb_t ubReqLogCb;
 } DvcLogCbFnUnion_t;
 
 extern "C" {

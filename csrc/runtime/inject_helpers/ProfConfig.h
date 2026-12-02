@@ -79,7 +79,7 @@ public:
         return isAppReplay_ && (profConfig_.dbiFlag != 0);
     }
 
-    void RequestLogTranslate(const std::string &outputPath, const std::string &kernelName);
+    bool RequestLogTranslate(const std::string &outputPath, const std::string &kernelName);
 
     bool IsEnableLogTrans() const;
 
@@ -104,7 +104,7 @@ public:
 
     std::string GetPluginPath(ProfDBIType pluginType = ProfDBIType::MEMORY_CHART) const;
 
-    void SendMsg(const std::string &msg);
+    bool SendMsg(const std::string &msg);
 
     std::string GetMsopprofPath() const;
 

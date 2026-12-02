@@ -31,7 +31,9 @@ enum class ProfPacketType : uint32_t {
     MTE_LOG,
     CCU_LOG,
     INVALID,
+    UB_REQ_LOG = 40, // Fixed wire ID shared by injection and msopprof; 26-39 remain reserved.
 };
+static_assert(static_cast<uint32_t>(ProfPacketType::UB_REQ_LOG) == 40, "UB packet wire ID must remain stable");
 
 struct MstxProfConfig {
     bool isMstxEnable {false};

@@ -106,13 +106,13 @@ void ProfConfig::RestoreMemoryByMode() const
     }
 }
 
-void ProfConfig::RequestLogTranslate(const std::string &outputPath, const std::string &kernelName)
+bool ProfConfig::RequestLogTranslate(const std::string &outputPath, const std::string &kernelName)
 {
     CollectLogStart collectLogStart{};
     if (kernelName.length() >= sizeof(collectLogStart.kernelName) ||
         outputPath.length() >= sizeof(collectLogStart.outputPath)) {
         ERROR_LOG("RequestLogTranslate failed. string buffer is not enough");
-        return;
+        return false;
     }
     std::copy(kernelName.begin(), kernelName.end(), collectLogStart.kernelName);
     std::copy(outputPath.begin(), outputPath.end(), collectLogStart.outputPath);
@@ -122,12 +122,14 @@ void ProfConfig::RequestLogTranslate(const std::string &outputPath, const std::s
     int ret = LocalProcess::GetInstance(CommType::SOCKET).Notify(msg);
     if (ret < 0 || static_cast<size_t>(ret) != msg.length()) {
         ERROR_LOG("RequestLogTranslate failed. send msg to server error ret=%d", ret);
-        return;
+        return false;
     }
 
-    if (WaitForReply("SUC")) {
+    const bool acknowledged = WaitForReply("SUC");
+    if (acknowledged) {
         DEBUG_LOG("Request log translate success");
     }
+    return acknowledged;
 }
 
 void ProfConfig::NotifyStopTransLog()
@@ -299,13 +301,15 @@ std::string ProfConfig::GetPluginPath(ProfDBIType pluginType) const
     return "";
 }
 
-void ProfConfig::SendMsg(const std::string &msg)
+bool ProfConfig::SendMsg(const std::string &msg)
 {
     std::lock_guard<std::mutex> lock(communtionMx_);
     int ret = LocalProcess::GetInstance(CommType::SOCKET).Notify(msg);
     if (ret < 0 || static_cast<size_t>(ret) != msg.length()) {
         ERROR_LOG("Send one DBI data failed, error ret=%d", ret);
+        return false;
     }
+    return true;
 }
 
 std::string ProfConfig::GetMsopprofPath() const

@@ -319,8 +319,8 @@ rtError_t HijackedFuncOfKernelLaunch::Post(rtError_t ret)
     }
     if (IsOpProf() && profObj_) {
         if (ProfConfig::Instance().IsSimulator()) {
-            rtStreamSynchronizeOrigin(this->stm_);
-            profObj_->ProfData();
+            const auto syncRet = ret == RT_ERROR_NONE ? rtStreamSynchronizeOrigin(this->stm_) : ret;
+            profObj_->ProfData(ret == RT_ERROR_NONE && syncRet == RT_ERROR_NONE);
         } else {
             ProfPost();
         }

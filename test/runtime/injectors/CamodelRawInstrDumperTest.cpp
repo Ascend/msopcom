@@ -19,6 +19,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <map>
+#include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -26,7 +28,9 @@
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 
+#define private public
 #include "camodel/CamodelRawInstrDumper.h"
+#undef private
 
 namespace {
 std::string MakeRawDumpTestDir() {
@@ -191,4 +195,77 @@ TEST_F(CamodelRawInstrDumperTest, start_failure_disables_recording_without_throw
     EXPECT_NO_THROW(CamodelRawInstrDumper::Instance().Record(RawInstrCallbackType::COMPLETE, entry));
     EXPECT_FALSE(std::experimental::filesystem::exists(missingDir));
     std::experimental::filesystem::remove_all(outputDir);
+}
+
+
+TEST_F(CamodelRawInstrDumperTest, failed_stream_stops_the_pair_until_next_start)
+{
+    const auto dir = MakeRawDumpTestDir();
+    ASSERT_FALSE(dir.empty());
+    auto &dump = CamodelRawInstrDumper::Instance();
+    ASSERT_TRUE(dump.Start(dir));
+    auto entry = MakeInstrLog(1, 4, 0, 1, "decode");
+    dump.Record(RawInstrCallbackType::COMPLETE, entry);
+    dump.Record(RawInstrCallbackType::POPPED, entry);
+    const auto file = GetDumpPath(dir, 0, "veccore0", "instr");
+    dump.outputs_.at(file).flush();
+    dump.outputs_.at(file).setstate(std::ios::badbit);
+    entry.time = 2;
+    dump.Record(RawInstrCallbackType::COMPLETE, entry);
+    ASSERT_EQ(dump.outputs_.count(file), 1U);
+    EXPECT_FALSE(dump.outputs_.at(file).is_open());
+    EXPECT_FALSE(dump.outputs_.at(GetDumpPath(dir, 0, "veccore0", "instr_popped")).is_open());
+    entry.time = 3;
+    dump.Record(RawInstrCallbackType::COMPLETE, entry);
+    dump.Record(RawInstrCallbackType::POPPED, entry);
+    dump.Stop();
+    EXPECT_TRUE(dump.outputs_.empty());
+    EXPECT_EQ(ReadLines(file), std::vector<std::string>({"[info] [00000001] decode"}));
+    EXPECT_EQ(ReadLines(GetDumpPath(dir, 0, "veccore0", "instr_popped")),
+        std::vector<std::string>({"[info] [00000001] decode"}));
+    ASSERT_TRUE(dump.Start(dir));
+    entry.time = 4;
+    dump.Record(RawInstrCallbackType::COMPLETE, entry);
+    dump.Stop();
+    EXPECT_EQ(ReadLines(file), std::vector<std::string>({"[info] [00000004] decode"}));
+    std::experimental::filesystem::remove_all(dir);
+}
+
+TEST_F(CamodelRawInstrDumperTest, either_open_failure_stops_only_that_subcore_until_next_start)
+{
+    for (const auto &logType : {"instr", "instr_popped"}) {
+        const auto dir = MakeRawDumpTestDir();
+        ASSERT_FALSE(dir.empty());
+        auto &dump = CamodelRawInstrDumper::Instance();
+        const auto blocked = GetDumpPath(dir, 0, "veccore0", logType);
+        ASSERT_TRUE(std::experimental::filesystem::create_directory(blocked));
+        ASSERT_TRUE(dump.Start(dir));
+        auto entry = MakeInstrLog(1, 4, 0, 1, "decode");
+        dump.Record(RawInstrCallbackType::COMPLETE, entry);
+        dump.Record(RawInstrCallbackType::POPPED, entry);
+        ASSERT_TRUE(std::experimental::filesystem::remove(blocked));
+        // Even if the path becomes writable, do not restart partway through an execution.
+        dump.Record(RawInstrCallbackType::COMPLETE, entry);
+        dump.Record(RawInstrCallbackType::POPPED, entry);
+        for (const auto &type : {"instr", "instr_popped"}) {
+            const auto path = GetDumpPath(dir, 0, "veccore0", type);
+            auto iter = dump.outputs_.find(path);
+            EXPECT_TRUE(iter == dump.outputs_.end() || !iter->second.is_open());
+            EXPECT_TRUE(ReadLines(path).empty());
+        }
+        auto other = MakeInstrLog(2, 4, 0, 2, "decode");
+        dump.Record(RawInstrCallbackType::COMPLETE, other);
+        dump.Stop();
+        EXPECT_EQ(ReadLines(GetDumpPath(dir, 0, "veccore1", "instr")),
+            std::vector<std::string>({"[info] [00000002] decode"}));
+        ASSERT_TRUE(dump.Start(dir));
+        dump.Record(RawInstrCallbackType::COMPLETE, entry);
+        dump.Record(RawInstrCallbackType::POPPED, entry);
+        dump.Stop();
+        for (const auto &type : {"instr", "instr_popped"}) {
+            EXPECT_EQ(ReadLines(GetDumpPath(dir, 0, "veccore0", type)),
+                std::vector<std::string>({"[info] [00000001] decode"}));
+        }
+        std::experimental::filesystem::remove_all(dir);
+    }
 }

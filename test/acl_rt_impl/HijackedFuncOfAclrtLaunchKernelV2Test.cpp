@@ -34,6 +34,19 @@ using namespace std;
 class HijackedFuncOfAclrtLaunchKernelV2Test : public ContextMockHelper {
 };
 
+TEST_F(HijackedFuncOfAclrtLaunchKernelV2Test, failed_submit_returns_without_synchronizing_or_finalizing)
+{
+    FuncSelector::Instance().Set(ToolType::PROF);
+    ProfConfig::Instance().profConfig_.isSimulator = true;
+    MOCKER(&ProfConfig::GetOutputPathFromRemote).stubs().will(returnValue(std::string{}));
+    HijackedFuncOfAclrtLaunchKernelV2Impl inst;
+    inst.profObj_ = std::make_shared<ProfDataCollect>(nullptr);
+    MOCKER(aclrtSynchronizeStreamImplOrigin).expects(never());
+    MOCKER(&ProfDataCollect::ProfData, bool (ProfDataCollect::*)(bool) const).expects(never());
+    EXPECT_EQ(inst.Post(ACL_ERROR_BAD_ALLOC), ACL_ERROR_BAD_ALLOC);
+    GlobalMockObject::verify();
+}
+
 TEST_F(HijackedFuncOfAclrtLaunchKernelV2Test, mock_valid_hijacked_input_then_test_call_expect_ok)
 {
     FuncSelector::Instance().Set(ToolType::SANITIZER);
