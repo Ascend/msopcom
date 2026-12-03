@@ -1,0 +1,9 @@
+project: Ascend/msopcom
+
+directories:
+  - path: "./test/"
+    type: test
+
+files:
+  - path: "./csrc/include/thirdparty/runtime.h"
+    type: third_party
