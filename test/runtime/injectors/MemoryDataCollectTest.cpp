@@ -1347,3 +1347,29 @@ TEST_F(MemorySnapshotReport, RejectsTilingAddressSlotAtBufferEnd)
     ReportOpMallocInfo(&args, snapshot);
     EXPECT_TRUE(reportedSnapshotAllocations.empty());
 }
+
+// 测试场景：参数区和 section 的回放记录与真实 ACL 内存记录使用各自的发送入口
+// 测试预期：BYPASS/EXTRA 登记、初始化及清理进入回传组入口，真实 Host 记录保留普通编号入口
+TEST(MemoryDataCollect, replay_auxiliary_records_use_group_entry_and_acl_records_stay_global) {
+    MOCKER(&LocalProcess::NotifyKernelReport).expects(exactly(9)).will(invoke(+[](LocalProcess *, std::string msg) {
+        HostMemRecord record{};
+        EXPECT_TRUE(Deserialize(msg.substr(sizeof(PacketHead)), record));
+        EXPECT_EQ(record.infoSrc, record.dstAddr == 0x4000 ? MemInfoSrc::EXTRA : MemInfoSrc::BYPASS);
+        return ssize_t{1};
+    }));
+    MOCKER(&LocalProcess::Notify).expects(exactly(3)).will(returnValue(ssize_t{1}));
+    ReportMalloc(0x1000, 16, MemInfoSrc::BYPASS, MemInfoDesc::PARA_BASE);
+    ReportMemset(0x1000, 16, MemInfoSrc::BYPASS, MemInfoDesc::PARA_BASE);
+    ReportFree(0x1000, MemInfoSrc::BYPASS, MemInfoDesc::PARA_BASE);
+    Elf64_Shdr section{};
+    section.sh_size = 16;
+    ReportSectionsMalloc(0x2000, {section});
+    ReportSectionsFree(0x2000, {section});
+    ReportMalloc(0x4000, 16, MemInfoSrc::EXTRA, MemInfoDesc::INPUT);
+    ReportMemset(0x4000, 16, MemInfoSrc::EXTRA, MemInfoDesc::INPUT);
+    ReportFree(0x4000, MemInfoSrc::EXTRA, MemInfoDesc::INPUT);
+    ReportMalloc(0x3000, 16, MemInfoSrc::ACL);
+    ReportMemset(0x3000, 16, MemInfoSrc::ACL);
+    ReportFree(0x3000, MemInfoSrc::ACL);
+    GlobalMockObject::verify();
+}

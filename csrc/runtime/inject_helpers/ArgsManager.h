@@ -23,6 +23,7 @@
 #include "acl.h"
 #include "runtime.h"
 #include "ArgsContext.h"
+#include "core/InjectionShutdown.h"
 #include "utils/Singleton.h"
 #include "KernelMetaDataParser.h"
 
@@ -96,4 +97,6 @@ private:
     uint64_t latestAtomicIndex_{0};
     mutable std::mutex adumpInfoMtx_;
     bool isThroughAdump_{true}; // 算子运行时是否经过了adump开关
+    // 必须保持为最后一个成员，利用成员逆序析构在上下文容器销毁前关闭注入入口；新增成员须放在此成员之前
+    func_injection::InjectionShutdownGuard shutdown_;
 };

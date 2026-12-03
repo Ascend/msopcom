@@ -156,6 +156,7 @@ ssize_t LocalProcess::Notify(std::string msg) const {
     PacketHead head{};
     std::memcpy(&head, msg.data(), sizeof(head));
     head.orderId = ReserveOrderId();
+    head.groupSequence = 0;
     if (head.orderId == 0) {
         return -1;
     }
@@ -166,6 +167,81 @@ ssize_t LocalProcess::Notify(std::string msg) const {
         ERROR_LOG("Device packet send failed; detection result is incomplete (orderId=%lu).", head.orderId);
     }
     return sent;
+}
+
+LocalProcess::KernelReportState &LocalProcess::KernelReport() {
+    static thread_local KernelReportState report;
+    return report;
+}
+
+bool LocalProcess::BeginKernelReport() const {
+    CheckProcessOwner();
+    auto &report = KernelReport();
+    if (!isDeviceConnection_ || report.connection != nullptr) {
+        ERROR_LOG("Cannot begin a nested kernel report group.");
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(sendMutex_);
+    const uint64_t orderId = ReserveOrderId();
+    if (orderId == 0) {
+        return false;
+    }
+    const auto msg = Serialize(PacketHead{PacketType::KERNEL_REPORT_BEGIN, 0, orderId});
+    if (SendBytes(msg) != static_cast<ssize_t>(msg.size())) {
+        ERROR_LOG("Kernel report begin send failed; detection is incomplete (orderId=%lu).", orderId);
+        return false;
+    }
+    report.connection = this;
+    report.orderId = orderId;
+    report.sequence = 0;
+    report.complete = false;
+    return true;
+}
+
+ssize_t LocalProcess::NotifyKernelReport(std::string msg) const {
+    CheckProcessOwner();
+    auto &report = KernelReport();
+    if (report.connection != this) {
+        return Notify(std::move(msg));
+    }
+    if (msg.size() < sizeof(PacketHead) || report.sequence == UINT32_MAX) {
+        return -1;
+    }
+    std::lock_guard<std::mutex> lock(sendMutex_);
+    PacketHead head{};
+    std::memcpy(&head, msg.data(), sizeof(head));
+    head.orderId = report.orderId;
+    head.groupSequence = ++report.sequence;
+    std::memcpy(&msg[0], &head, sizeof(head));
+    const ssize_t sent = SendBytes(msg);
+    if (sent != static_cast<ssize_t>(msg.size())) {
+        ERROR_LOG("Kernel report send failed; detection is incomplete (orderId=%lu sequence=%u).",
+            head.orderId, head.groupSequence);
+    }
+    return sent;
+}
+
+void LocalProcess::CompleteKernelReport() const {
+    if (KernelReport().connection == this) {
+        KernelReport().complete = true;
+    }
+}
+
+void LocalProcess::EndKernelReport() const {
+    auto &report = KernelReport();
+    if (report.connection != this) {
+        return;
+    }
+    const auto type = report.complete ? PacketType::KERNEL_REPORT_END : PacketType::KERNEL_REPORT_ABORT;
+    NotifyKernelReport(Serialize(PacketHead{type, 0, 0}));
+    report = {};
+}
+
+void LocalProcess::EndCurrentKernelReport() {
+    const auto *connection = KernelReport().connection;
+    if (connection != nullptr) {
+        connection->EndKernelReport();
+    }
 }
 
 ssize_t LocalProcess::SendBytes(std::string const &msg) const {

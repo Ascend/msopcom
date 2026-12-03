@@ -290,7 +290,7 @@ void HijackedFuncOfAclrtLaunchKernelWithArgsArrayImpl::SanitizerPost() {
         }
 
         // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(stream_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(stream_));
 
         auto argsArrayCtx = std::static_pointer_cast<ArgsArrayContext>(
             newArgsCtx_ != nullptr ? newArgsCtx_ : argsCtx_);

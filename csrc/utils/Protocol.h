@@ -159,6 +159,9 @@ enum class PacketType : uint32_t {
     GM_ADDR_OUT_OF_BOUND_RECORD,  // GM地址越界写记录
     PEER_ACCESS_RECORD, // ACL P2P 访存关系
     P2P_MAPPING_RECORD, // HCCL窗口的精确地址授权
+    KERNEL_REPORT_BEGIN, // 成功同步后的回传组，占据一个全局编号
+    KERNEL_REPORT_END, // 组内记录及辅助清理正常结束，无载荷
+    KERNEL_REPORT_ABORT, // 回传提前结束，记录不完整，无载荷
 
     TEXT = 2000,
 
@@ -176,7 +179,7 @@ enum class MaskMode : uint8_t {
 
 struct PacketHead {
     PacketType type;
-    uint32_t reserved;
+    uint32_t groupSequence; // 普通包和组起点为0；组内包从1连续递增
     uint64_t orderId; // 业务包编号，Host PID 内所有设备连接共用
 };
 

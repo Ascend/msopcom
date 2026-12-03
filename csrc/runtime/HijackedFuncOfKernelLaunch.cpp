@@ -230,7 +230,7 @@ void HijackedFuncOfKernelLaunch::SanitizerPost() const
         KernelDumper::Instance().LaunchDumpTask(stm_);
     } else if (this->memInfo_) {
         // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(this->stm_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(this->stm_));
 
         MemoryGuard::Instance().CheckAllMemGuard();
 

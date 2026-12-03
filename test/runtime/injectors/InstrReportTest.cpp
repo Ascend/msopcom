@@ -136,8 +136,13 @@ std::string g_finalizedPacket;
 std::array<uint8_t, sizeof(Register)> g_finalizedRegisters{};
 const void *g_hostInfoSource = nullptr;
 size_t g_hostInfoCopied = 0;
+size_t g_deviceToHostCopyCount = 0;
+size_t g_failDeviceToHostCopyAt = 0;
 aclError CopyFinalizeRecord(void *dst, size_t destMax, const void *src, size_t count, aclrtMemcpyKind kind) {
     if (destMax < count) {
+        return ACL_ERROR_BAD_ALLOC;
+    }
+    if (kind == ACL_MEMCPY_DEVICE_TO_HOST && ++g_deviceToHostCopyCount == g_failDeviceToHostCopyAt) {
         return ACL_ERROR_BAD_ALLOC;
     }
     if (src == g_hostInfoSource) {
@@ -155,14 +160,22 @@ int CaptureFinalizePacket(LocalProcess *, std::string message) {
     return message.size();
 }
 
-void MockFinalizeIO(uint32_t cacheSize) {
+void MockFinalizeIO(uint32_t cacheSize, bool successfulLastBlockResponse = false) {
     SanitizerConfig config{};
     config.cacheSize = cacheSize;
     MOCKER(&SanitizerConfigManager::GetConfig).stubs().will(returnValue(config));
     MOCKER(&aclrtMemcpyImplOrigin).stubs().will(invoke(CopyFinalizeRecord));
     MOCKER(&LocalProcess::Notify).stubs().will(invoke(CaptureFinalizePacket));
-    MOCKER(&LocalDevice::Wait).stubs().will(returnValue(0));
+    if (successfulLastBlockResponse) {
+        MockHelper::Instance().SetMsg(Serialize(PacketType::KERNEL_RECORD_RESPONSE,
+            KernelRecordResponse{1, ResponseStatus::SUCCESS}));
+        MOCKER(&LocalDevice::Wait).stubs().will(invoke(MockHelper::WaitMockFuncF));
+    } else {
+        MOCKER(&LocalDevice::Wait).stubs().will(returnValue(0));
+    }
     g_finalizedPacket.clear();
+    g_deviceToHostCopyCount = 0;
+    g_failDeviceToHostCopyAt = 0;
 }
 
 std::vector<uint8_t> MakeFinalizeRecord(bool withInstructions) {
@@ -354,6 +367,87 @@ TEST_F(InstrReportTest, finalize_simt_block_reads_host_memory_description) {
     EXPECT_EQ(g_hostInfoCopied, sizeof(HostMemoryInfo));
     EXPECT_FALSE(g_finalizedPacket.empty());
     g_hostInfoSource = nullptr;
+}
+
+// 测试场景：单块没有指令记录，头部回拷成功且末块收到成功响应。
+// 测试预期：finalize 完整成功，并且只标记一次 kernel report 完成。
+TEST_F(InstrReportTest, finalize_without_instructions_completes_kernel_report_after_successful_response) {
+    MockFinalizeIO(1, true);
+    auto record = MakeFinalizeRecord(false);
+    DevMemManager::Instance().SetMemoryInitFlag(true);
+    MOCKER(&LocalProcess::CompleteKernelReport).expects(once());
+
+    __sanitizer_finalize(record.data(), 1);
+}
+
+// 测试场景：全局记录头设备到主机回拷失败。
+// 测试预期：finalize 不标记 kernel report 完成。
+TEST_F(InstrReportTest, finalize_global_head_copy_failure_does_not_complete_kernel_report) {
+    MockFinalizeIO(1);
+    auto record = MakeFinalizeRecord(false);
+    g_failDeviceToHostCopyAt = 1;
+    DevMemManager::Instance().SetMemoryInitFlag(true);
+    MOCKER(&LocalProcess::CompleteKernelReport).expects(never());
+
+    __sanitizer_finalize(record.data(), 1);
+}
+
+// 测试场景：全局头成功，但 block head 设备到主机回拷失败。
+// 测试预期：块回传不完整，不标记 kernel report 完成。
+TEST_F(InstrReportTest, finalize_block_head_copy_failure_does_not_complete_kernel_report) {
+    MockFinalizeIO(1);
+    auto record = MakeFinalizeRecord(false);
+    g_failDeviceToHostCopyAt = 2;
+    DevMemManager::Instance().SetMemoryInitFlag(true);
+    MOCKER(&LocalProcess::CompleteKernelReport).expects(never());
+
+    __sanitizer_finalize(record.data(), 1);
+}
+
+// 测试场景：单块记录已发送，但末块响应读取失败。
+// 测试预期：finalize 不标记 kernel report 完成。
+TEST_F(InstrReportTest, finalize_last_block_response_failure_does_not_complete_kernel_report) {
+    MockFinalizeIO(1);
+    auto record = MakeFinalizeRecord(false);
+    DevMemManager::Instance().SetMemoryInitFlag(true);
+    MOCKER(&LocalProcess::CompleteKernelReport).expects(never());
+
+    __sanitizer_finalize(record.data(), 1);
+}
+
+// 测试场景：主线逐次下发参数入口成功回传单块记录并收到末块响应
+// 测试预期：保留记录数据，且仅在完整回传后标记本次组完成
+TEST_F(InstrReportTest, finalize_with_launch_params_completes_kernel_report_after_successful_response) {
+    MockFinalizeIO(1, true);
+    auto record = MakeFinalizeRecord(true);
+    LaunchRecordParams params{};
+    params.deviceId = 0;
+    params.launchId = 17;
+    params.kernelName = "q4_scan_params";
+    DevMemManager::Instance().SetMemoryInitFlag(true);
+    MOCKER(&LocalProcess::CompleteKernelReport).expects(once());
+
+    FinalizeSanitizerLaunch(record.data(), 1, &params);
+
+    EXPECT_NE(g_finalizedPacket.find(std::string(16, static_cast<char>(0x7B))), std::string::npos);
+}
+
+// 测试场景：主线逐次下发参数入口在读取块头时失败
+// 测试预期：不发送指令块，不将未完成的回传组标记为成功
+TEST_F(InstrReportTest, finalize_with_launch_params_block_copy_failure_does_not_complete_kernel_report) {
+    MockFinalizeIO(1, true);
+    auto record = MakeFinalizeRecord(true);
+    LaunchRecordParams params{};
+    params.deviceId = 0;
+    params.launchId = 18;
+    params.kernelName = "q4_scan_params";
+    g_failDeviceToHostCopyAt = 2;
+    DevMemManager::Instance().SetMemoryInitFlag(true);
+    MOCKER(&LocalProcess::CompleteKernelReport).expects(never());
+
+    FinalizeSanitizerLaunch(record.data(), 1, &params);
+
+    EXPECT_TRUE(g_finalizedPacket.empty());
 }
 
 TEST_F(InstrReportTest, mixed_binary_selects_kernel_type_from_registered_kernel_names) {

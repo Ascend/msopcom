@@ -82,7 +82,7 @@ bool InstrumentFusion(FusionLaunchArgs &launch)
 // 即使 rtFusionLaunch 或流同步返回错误，也沿用其他 launch hook 的后处理流程。
 void ProcessFusionRecords(rtStream_t stream, FusionLaunchArgs &launch, KernelContext::OpMemInfo &info, uint8_t *record,
     const LaunchRecordParams &params) {
-    SyncStreamWithInterrupt(stream);
+    const KernelReportScope reportScope(SyncStreamWithInterrupt(stream));
     MemoryGuard::Instance().CheckAllMemGuard();
     // 与其他 launch hook 一致：提交/同步报错也处理已有记录，并完成 finalize 状态清理。
     ReportOpMallocInfo(launch.KernelArgs(), info);

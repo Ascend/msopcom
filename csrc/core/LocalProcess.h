@@ -56,6 +56,16 @@ public:
     // 通用通知直接发送，设备业务包在当前连接锁内取号后发送
     ssize_t Notify(std::string msg) const;
 
+    // 成功同步后占据全局顺序位置；组状态只属于当前线程和当前设备连接
+    bool BeginKernelReport() const;
+    // 辅助登记与指令块共用组内序号；未建组时沿用普通全局编号
+    ssize_t NotifyKernelReport(std::string msg) const;
+    // finalize 完整回传后标记成功；作用域退出时统一发送正常或失败结束
+    void CompleteKernelReport() const;
+    void EndKernelReport() const;
+    // 退出前结束当前线程已建立的回传组，不查询或创建新的设备连接
+    static void EndCurrentKernelReport();
+
     // 上报算子二进制，设备连接只取一次号，fd 路径不可用时沿用该号回退字节流
     ssize_t NotifyKernelBinary(std::vector<char> const &elfData) const;
     ssize_t Wait(std::string& msg, uint32_t timeOut = 10) const;
@@ -77,6 +87,14 @@ protected:
     static uint64_t ReserveOrderId();
 
 private:
+    // 不把同设备其它线程的真实 Host 事件归入本次 launch
+    struct KernelReportState {
+        const LocalProcess *connection{};
+        uint64_t orderId{};
+        uint32_t sequence{};
+        bool complete{};
+    };
+    static KernelReportState &KernelReport();
     // 创建二进制传输用的内存文件；不支持时由发送入口回退到字节流
     static int CreateKernelMemfd(const char *name);
     // 只发送已有字节，不取号、不加锁，二进制回退不会再次进入业务包入口
