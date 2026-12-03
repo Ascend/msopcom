@@ -14,6 +14,7 @@ set(CCE_AICORE_ARCH_LIST_CLEAR_L2CACHE
     "dav-c220-cube"
     "dav-m200"
     "dav-c310-cube"
+    "dav-920r1-cube"
 )
 set(CCE_AICORE_ARCH_EMPTY_KERNEL "dav-c220-vec")
 

@@ -1029,6 +1029,8 @@ std::unique_ptr<ProfTask> ProfTaskFactory::Create()
     } else if (StartsWith(socVersion, "Ascend950")) {
         taskPtr = std::unique_ptr<ProfTaskOfA5>{
             new ProfTaskOfA5(ProfConfig::Instance().GetConfig(), deviceId)};
+    } else if (StartsWith(socVersion, "Ascend960")) {
+        taskPtr = std::unique_ptr<ProfTaskOfA5>{new ProfTaskOfA5(ProfConfig::Instance().GetConfig(), deviceId)};
     } else {
         taskPtr = std::unique_ptr<ProfTask>{
             new ProfTaskOf910B(ProfConfig::Instance().GetConfig(), deviceId)};

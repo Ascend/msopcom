@@ -247,7 +247,8 @@ private:
         ChipProductType chipType = GetProductTypeBySocVersion(socVersion);
         uint32_t pmuEventMaxNum = PMU_EVENT_MAX_NUM;
         uint32_t eventMaxNum = EVENT_MAX_NUM;
-        if (IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND950_SERIES)) {
+        if (IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND950_SERIES) ||
+            IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND960_SERIES)) {
             pmuEventMaxNum = PMU_EVENT_MAX_NUM_A5;
             eventMaxNum = EVENT_MAX_NUM_A5;
         }
@@ -263,7 +264,12 @@ private:
     void WarmUp(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc) const;
     void WarmUp(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc, uint16_t warmUpTimes) const;
     void WarmUp(const rtStream_t &stream, const aclmdlRI &modelRI) const;
-    size_t GetReplayTimes() const { return static_cast<size_t>(EVENT_MAX_NUM / PMU_EVENT_MAX_NUM); }
+    size_t GetReplayTimes() const {
+        if (DeviceContext::Local().GetSocVersion().find("Ascend960") != std::string::npos) {
+            return static_cast<size_t>(EVENT_MAX_NUM_A5 / PMU_EVENT_MAX_NUM_A5);
+        }
+        return static_cast<size_t>(EVENT_MAX_NUM / PMU_EVENT_MAX_NUM);
+    }
     bool RangeReplayProfData(const rtStream_t &stream);
     bool RangeReplayInit(bool &needReplay);
     void SaveFrequency(const string &outputPath) const;
@@ -705,6 +711,8 @@ void DataCollectInDevice::ProfCommandAction(MsprofCommandHandleType type) const 
         } else {
             command.profSwitch = PROF_OP_TIMESTAMP;
         }
+    } else if (IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND960_SERIES)) {
+        command.profSwitch = PROF_OP_TIMESTAMP;
     }
     res = profSetProfCommandOrigin(static_cast<void *>(&command), sizeof(RtProfCommandHandleT));
     DEBUG_LOG("profSetProfCommandOrigin type %d res is %d", static_cast<int>(type), static_cast<int>(res));

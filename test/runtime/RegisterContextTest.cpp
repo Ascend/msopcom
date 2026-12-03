@@ -331,6 +331,41 @@ TEST(KernelMetaDataParserTest, parses_input_tiling_and_mc2_context_from_binary_m
     EXPECT_EQ(info.tilingParamsNo, 2U);
 }
 
+class SetFftsInfoTest : public testing::Test {
+protected:
+    void TearDown() override { GlobalMockObject::verify(); }
+};
+
+TEST_F(SetFftsInfoTest, mix_kernel_has_no_hidden_ffts_argument_on_a6) {
+    MOCKER(&DeviceContext::GetSocVersion).stubs().will(returnValue(std::string("Ascend960DT_966B8")));
+    OpMemInfo info;
+
+    SetFftsInfo(info, RT_DEV_BINARY_MAGIC_ELF);
+
+    EXPECT_EQ(0U, info.skipNum);
+    EXPECT_FALSE(info.isFFTS);
+}
+
+TEST_F(SetFftsInfoTest, mix_kernel_has_no_hidden_ffts_argument_on_a5) {
+    MOCKER(&DeviceContext::GetSocVersion).stubs().will(returnValue(std::string("Ascend950PR_9589")));
+    OpMemInfo info;
+
+    SetFftsInfo(info, RT_DEV_BINARY_MAGIC_ELF);
+
+    EXPECT_EQ(0U, info.skipNum);
+    EXPECT_FALSE(info.isFFTS);
+}
+
+TEST_F(SetFftsInfoTest, mix_kernel_has_hidden_ffts_argument_on_910b) {
+    MOCKER(&DeviceContext::GetSocVersion).stubs().will(returnValue(std::string("Ascend910B4")));
+    OpMemInfo info;
+
+    SetFftsInfo(info, RT_DEV_BINARY_MAGIC_ELF);
+
+    EXPECT_EQ(1U, info.skipNum);
+    EXPECT_TRUE(info.isFFTS);
+}
+
 TEST(KernelMetaDataParserTest, unsupported_pointer_rejects_metadata_without_partial_inputs) {
     std::vector<uint8_t> payload;
     AppendArg(payload, DfxTensorType::INPUT_TENSOR, DfxPointerType::LEVEL_1_POINTER, 64);

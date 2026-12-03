@@ -357,6 +357,32 @@ TEST_F(ClearL2ParamTest, known_950_tiling_is_tile_aligned_and_matches_buffer_siz
     }
 }
 
+TEST_F(ClearL2ParamTest, known_960_tilings_are_tile_aligned_and_match_buffer_sizes) {
+    struct ExpectedTiling {
+        const char *soc;
+        uint64_t bytesPerCore;
+        uint32_t cores;
+    };
+    const ExpectedTiling tilings[] = {
+        {"Ascend960DT_961BY", 16777216, 8},
+        {"Ascend960DT_966B7", 2485760, 54},
+        {"Ascend960DT_966B8", 2174976, 54},
+        {"Ascend960DT_968B7", 2097152, 64},
+        {"Ascend960DT_969B5", 1974272, 68},
+        {"Ascend960DT_969B7", 1974272, 68},
+        {"Ascend960PR_963A1", 4915200, 32},
+        {"Ascend960PR_969A1", 1966080, 80},
+    };
+    MOCKER(&aclrtGetDeviceInfoImplOrigin).expects(never());
+    for (const auto &tiling : tilings) {
+        SCOPED_TRACE(tiling.soc);
+        observed_ = ClearL2Observation{};
+        Replay(tiling.soc);
+        ExpectPrepared(tiling.bytesPerCore, tiling.cores);
+        EXPECT_EQ(0U, observed_.copiedTiling % 512);
+    }
+}
+
 TEST_F(ClearL2ParamTest, unknown_soc_queries_target_device_and_aligns_tiling) {
     MOCKER(&aclrtGetDeviceInfoImplOrigin).expects(exactly(2)).will(invoke(QueryTargetAttribute));
     Replay("Ascend910B9999");

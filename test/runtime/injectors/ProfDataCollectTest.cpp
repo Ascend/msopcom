@@ -1170,7 +1170,6 @@ TEST(ProfDataCollect, Ascend910B_kernel_replay_all_success)
     MOCKER(aclrtMallocHostImplOrigin).expects(atMost(12)).will(returnValue(ACL_ERROR_BAD_ALLOC));
     MOCKER(aclrtFreeImplOrigin).expects(atMost(12)).will(returnValue(ACL_SUCCESS));
     MOCKER(aclrtSynchronizeStreamImplOrigin).expects(atMost(12)).will(returnValue(ACL_SUCCESS));
-    MOCKER(&DeviceContext::GetSocVersion).expects(atMost(20)).will(returnValue(socversion));
     MOCKER(aclrtSynchronizeStreamWithTimeoutImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
     MOCKER(prof_drv_start_origin).expects(atMost(20)).will(returnValue(0));
     MOCKER(prof_channel_poll_origin)

@@ -87,6 +87,9 @@ enum class DeviceType : uint32_t {
     ASCEND_960DT_969B7,
     ASCEND_960PR_963A1,
     ASCEND_960PR_969A1,
+    ASCEND_960DT_966B8,
+    // 未收录的 960 型号使用默认项。
+    ASCEND_960_DEFAULT,
     ASCEND_960_END,
 
     INVALID = 0xFFFFFFFFU,
@@ -190,6 +193,7 @@ enum class ChipProductType : uint32_t {
     ASCEND960DT_969B7,
     ASCEND960PR_963A1,
     ASCEND960PR_969A1,
+    ASCEND960DT_966B8,
 };
 
 const std::unordered_map<std::string, ChipProductType> SOC_STRING_TO_CHIP_PRODUCT{
@@ -263,6 +267,7 @@ const std::unordered_map<std::string, ChipProductType> SOC_STRING_TO_CHIP_PRODUC
 
     {"Ascend960DT_961BY", ChipProductType::ASCEND960DT_961BY},
     {"Ascend960DT_966B7", ChipProductType::ASCEND960DT_966B7},
+    {"Ascend960DT_966B8", ChipProductType::ASCEND960DT_966B8},
     {"Ascend960DT_968B7", ChipProductType::ASCEND960DT_968B7},
     {"Ascend960DT_969B5", ChipProductType::ASCEND960DT_969B5},
     {"Ascend960DT_969B7", ChipProductType::ASCEND960DT_969B7},
@@ -327,6 +332,7 @@ const std::unordered_map<ChipProductType, DeviceType> CHIP_PRODUCT_TO_DEVICE_TYP
     {ChipProductType::ASCEND950PR_9599, DeviceType::ASCEND_950PR_9599},
     {ChipProductType::ASCEND960DT_961BY, DeviceType::ASCEND_960DT_961BY},
     {ChipProductType::ASCEND960DT_966B7, DeviceType::ASCEND_960DT_966B7},
+    {ChipProductType::ASCEND960DT_966B8, DeviceType::ASCEND_960DT_966B8},
     {ChipProductType::ASCEND960DT_968B7, DeviceType::ASCEND_960DT_968B7},
     {ChipProductType::ASCEND960DT_969B5, DeviceType::ASCEND_960DT_969B5},
     {ChipProductType::ASCEND960DT_969B7, DeviceType::ASCEND_960DT_969B7},
@@ -369,10 +375,12 @@ inline ChipProductType ResolveProductSeriesBySocVersionPrefix(const std::string 
     const bool is93 = MatchesSocVersionPrefix(socVersion, "Ascend910_93");
     const bool is950 =
         MatchesSocVersionPrefix(socVersion, "Ascend950DT_95") || MatchesSocVersionPrefix(socVersion, "Ascend950PR_95");
-    if (is93 || is950) {
-        // 93/95 型号下划线后必须恰好四位字母或数字，例如 9399、958x、95A1。
+    const bool is960 =
+        MatchesSocVersionPrefix(socVersion, "Ascend960DT_96") || MatchesSocVersionPrefix(socVersion, "Ascend960PR_96");
+    if (is93 || is950 || is960) {
+        // 93/95 型号下划线后必须恰好四位字母或数字，例如 9399、958x、95A1；96 型号后必须恰好五位。
         const auto modelStart = socVersion.find('_') + 1;
-        if (socVersion.size() != modelStart + 4) {
+        if (socVersion.size() != modelStart + (is960 ? 5 : 4)) {
             return ChipProductType::UNKNOWN_PRODUCT_TYPE;
         }
         for (auto i = modelStart; i < socVersion.size(); ++i) {
@@ -381,7 +389,8 @@ inline ChipProductType ResolveProductSeriesBySocVersionPrefix(const std::string 
                 return ChipProductType::UNKNOWN_PRODUCT_TYPE;
             }
         }
-        return is93 ? ChipProductType::ASCEND910_93_SERIES : ChipProductType::ASCEND950_SERIES;
+        return is93 ? ChipProductType::ASCEND910_93_SERIES
+                    : (is950 ? ChipProductType::ASCEND950_SERIES : ChipProductType::ASCEND960_SERIES);
     }
     return ChipProductType::UNKNOWN_PRODUCT_TYPE;
 }
@@ -420,6 +429,8 @@ inline DeviceType GetDeviceTypeBySocVersion(const std::string &socVersion)
         return DeviceType::ASCEND_910B_DEFAULT;
     case ChipProductType::ASCEND950_SERIES:
         return DeviceType::ASCEND_950_DEFAULT;
+    case ChipProductType::ASCEND960_SERIES:
+        return DeviceType::ASCEND_960_DEFAULT;
     default:
         return DeviceType::INVALID;
     }

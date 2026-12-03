@@ -93,8 +93,8 @@ struct OpMemInfo {
 inline bool NeedAddFftsAddr()
 {
     std::string socVersion = DeviceContext::Local().GetSocVersion();
-    if ((socVersion.find("Ascend310P") != std::string::npos) ||
-        (socVersion.find("Ascend950") != std::string::npos)) {
+    if ((socVersion.find("Ascend310P") != std::string::npos) || (socVersion.find("Ascend950") != std::string::npos) ||
+        (socVersion.find("Ascend960") != std::string::npos)) {
         return false;
     }
     return true;

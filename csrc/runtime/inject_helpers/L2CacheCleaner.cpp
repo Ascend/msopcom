@@ -120,6 +120,14 @@ const std::map<std::string, L2CacheClearTiling> L2_CACHE_CLEAR_TILING_MAP = {
     {"Ascend950PR_9589", {4194304, 32}},
     {"Ascend950PR_958b", {3670016, 32}},
     {"Ascend950PR_9599", {3729920, 36}},
+    {"Ascend960DT_961BY", {16777216, 8}},
+    {"Ascend960DT_966B7", {2485760, 54}},
+    {"Ascend960DT_966B8", {2174976, 54}},
+    {"Ascend960DT_968B7", {2097152, 64}},
+    {"Ascend960DT_969B5", {1974272, 68}},
+    {"Ascend960DT_969B7", {1974272, 68}},
+    {"Ascend960PR_963A1", {4915200, 32}},
+    {"Ascend960PR_969A1", {1966080, 80}},
 };
 
 aclError CheckAclResult(aclError result, const char *apiName) {
