@@ -29,6 +29,7 @@
 #include "runtime.h"
 #include "runtime/HijackedFunc.h"
 #include "runtime/RuntimeOrigin.h"
+#include "runtime/inject_helpers/DeviceContext.h"
 #include "runtime/inject_helpers/LocalDevice.h"
 #include "runtime/inject_helpers/MemoryDataCollect.h"
 #include "runtime/inject_helpers/MsTx.h"
@@ -650,6 +651,36 @@ rtError_t rtCtxGetOverflowAddr(void **overflowAddr)
 {
     HijackedFuncOfCtxGetOverflowAddr instance;
     return instance.Call(overflowAddr);
+}
+
+RTS_API rtError_t rtGetC2cCtrlAddr(uint64_t *addr, uint32_t *len) {
+    const auto ret = rtGetC2cCtrlAddrOrigin(addr, len);
+    if (ret == RT_ERROR_NONE && addr != nullptr && len != nullptr) {
+        int32_t deviceId = -1;
+        if (aclrtGetDeviceImplOrigin(&deviceId) == ACL_SUCCESS && deviceId >= 0) {
+            DeviceContext::Instance(deviceId).RememberC2cCtrlRange(*addr, *len);
+            DEBUG_LOG("rtGetC2cCtrlAddr: device=%d base=0x%llx size=%u", deviceId,
+                static_cast<unsigned long long>(*addr), *len);
+        }
+    }
+    return ret;
+}
+
+extern "C" aclError aclrtGetHardwareSyncAddrImpl(void **addr)
+{
+    const auto ret = aclrtGetHardwareSyncAddrImplOrigin(addr);
+    if (ret == ACL_SUCCESS && addr != nullptr && *addr != nullptr) {
+        int32_t deviceId = -1;
+        if (aclrtGetDeviceImplOrigin(&deviceId) == ACL_SUCCESS && deviceId >= 0) {
+            // 硬件同步地址对应 8 字节寄存器，无需额外调用 Runtime 查询长度。
+            constexpr uint32_t size = 8;
+            const auto base = reinterpret_cast<uint64_t>(*addr);
+            DeviceContext::Instance(deviceId).RememberC2cCtrlRange(base, size);
+            DEBUG_LOG("aclrtGetHardwareSyncAddrImpl: device=%d base=0x%llx size=%u", deviceId,
+                static_cast<unsigned long long>(base), size);
+        }
+    }
+    return ret;
 }
 
 aclError aclrtSetDeviceImpl(int32_t deviceId)

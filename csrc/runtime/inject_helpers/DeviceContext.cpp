@@ -39,6 +39,26 @@ DeviceContext &DeviceContext::Instance(int32_t deviceId)
     return insts[deviceId];
 }
 
+void DeviceContext::AdvanceContextGeneration() {
+    lock_guard<mutex> guard(c2cCtrlMutex_);
+    c2cCtrlRange_ = {};
+    contextGeneration_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void DeviceContext::RememberC2cCtrlRange(uint64_t base, uint32_t size) {
+    if (base == 0 || size == 0 || size > UINT64_MAX - base) {
+        return;
+    }
+    lock_guard<mutex> guard(c2cCtrlMutex_);
+    c2cCtrlRange_.base = base;
+    c2cCtrlRange_.size = size;
+}
+
+DeviceContext::C2cCtrlRange DeviceContext::GetC2cCtrlRange() const {
+    lock_guard<mutex> guard(c2cCtrlMutex_);
+    return c2cCtrlRange_;
+}
+
 const std::string &DeviceContext::GetSocVersion()
 {
     if (!socVersion_.empty()) {

@@ -17,8 +17,10 @@
 #include <iostream>
 
 #include "DevMemManager.h"
+#include "DeviceContext.h"
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "core/HijackedLayerManager.h"
+#include "runtime/RuntimeOrigin.h"
 #include "MemoryDataCollect.h"
 #include "utils/InjectLogger.h"
 #include "utils/Protocol.h"
@@ -739,6 +741,11 @@ bool SanitizerLaunchFinalize::ReportBlockInfo(const LaunchRecordParams *params) 
     bool isReportParaBase{};
     bool hasSimdRecords{};
     ParaBaseRegister paraBase{};
+    const auto c2cCtrlRange = DeviceContext::Local().GetC2cCtrlRange();
+    if (c2cCtrlRange.base != 0) {
+        ReportMalloc(c2cCtrlRange.base, c2cCtrlRange.size, MemInfoSrc::BYPASS, MemInfoDesc::REGISTER_MAPPING);
+        ReportMemset(c2cCtrlRange.base, c2cCtrlRange.size, MemInfoSrc::BYPASS, MemInfoDesc::REGISTER_MAPPING);
+    }
     std::size_t blockIdx = 0;
     for (; blockIdx < totalBlockDim; ++blockIdx) {
         if (globalHead_->supportSimt && blockIdx == 0U) {
@@ -799,6 +806,9 @@ bool SanitizerLaunchFinalize::ReportBlockInfo(const LaunchRecordParams *params) 
             ReportFree(paraBase.addr - SIMT_IMPLICIT_PARAM_SIZE, MemInfoSrc::BYPASS, MemInfoDesc::PARA_BASE);
         }
         ReportFree(paraBase.addr, MemInfoSrc::BYPASS, MemInfoDesc::PARA_BASE);
+    }
+    if (c2cCtrlRange.base != 0) {
+        ReportFree(c2cCtrlRange.base, MemInfoSrc::BYPASS, MemInfoDesc::REGISTER_MAPPING);
     }
     return totalBlockDim != 0 && blockIdx == totalBlockDim;
 }

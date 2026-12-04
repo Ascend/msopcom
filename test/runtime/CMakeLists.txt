@@ -39,6 +39,7 @@ file(GLOB SOURCE
     CtxCreateV2Test.cpp
     CtxCreateExTest.cpp
     DeviceResetTest.cpp
+    DeviceResetForceTest.cpp
     DeviceResetExTest.cpp
     DeviceStatusQueryTest.cpp
 
