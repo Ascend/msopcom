@@ -32,6 +32,7 @@ void AscendclImplOriginCtor()
     REGISTER_LIBRARY(AclRuntimeLibName());
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtSetDeviceImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtGetDeviceImpl);
+    REGISTER_FUNCTION(AclRuntimeLibName(), aclrtGetHardwareSyncAddrImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtGetDeviceInfoImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtGetCurrentContextImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtGetPrimaryCtxStateImpl);
@@ -110,6 +111,11 @@ aclError aclrtSetDeviceImplOrigin(int32_t deviceId)
 aclError aclrtGetDeviceImplOrigin(int32_t *deviceId)
 {
     LOAD_FUNCTION_BODY(AclRuntimeLibName(), aclrtGetDeviceImpl, deviceId);
+}
+
+aclError aclrtGetHardwareSyncAddrImplOrigin(void **addr)
+{
+    LOAD_FUNCTION_BODY(AclRuntimeLibName(), aclrtGetHardwareSyncAddrImpl, addr);
 }
 
 aclError aclrtGetDeviceInfoImplOrigin(uint32_t deviceId, aclrtDevAttr attr, int64_t *value) {

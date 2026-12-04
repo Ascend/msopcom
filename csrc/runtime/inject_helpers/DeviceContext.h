@@ -21,6 +21,7 @@
 
 #include <string>
 #include <atomic>
+#include <mutex>
 #include "acl.h"
 
 /*
@@ -28,6 +29,11 @@
  */
 class DeviceContext {
 public:
+    struct C2cCtrlRange {
+        uint64_t base{};
+        uint32_t size{};
+    };
+
     // 获取当前激活的设备上下文
     static DeviceContext &Local();
     // 获取指定 deviceId 的设备上下文
@@ -49,8 +55,11 @@ public:
     static bool IsPrimaryContextReleased(int32_t deviceId);
 
     // 默认Context最终释放后推进代际，避免新Context重用相同指针命中旧设备函数
-    void AdvanceContextGeneration() { contextGeneration_.fetch_add(1, std::memory_order_relaxed); }
+    void AdvanceContextGeneration();
     uint64_t GetContextGeneration() const { return contextGeneration_.load(std::memory_order_relaxed); }
+
+    void RememberC2cCtrlRange(uint64_t base, uint32_t size);
+    C2cCtrlRange GetC2cCtrlRange() const;
 
     bool NeedOverflowStatus() const;
 
@@ -62,10 +71,13 @@ public:
         socVersion_ = "";
         devId_ = 0;
         visibleDevId_ = 0;
+        c2cCtrlRange_ = {};
     }
 #endif
 private:
     std::atomic<uint64_t> contextGeneration_{0};
+    mutable std::mutex c2cCtrlMutex_;
+    C2cCtrlRange c2cCtrlRange_;
     std::string socVersion_;
     int32_t visibleDevId_{0};
     int32_t devId_{0};

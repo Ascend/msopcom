@@ -33,6 +33,7 @@ static LayerMap GetAclToRuntimeMap()
     return {
         {"aclrtSetDeviceImpl", {"rtSetDevice"}},
         {"aclrtResetDeviceImpl", {"rtDeviceReset"}},
+        {"aclrtResetDeviceForceImpl", {"rtDeviceResetForce"}},
         {"aclrtMallocImpl", {"rtMalloc"}},
         {"aclrtFreeImpl", {"rtFree"}},
         {"aclrtFreeWithDevSyncImpl", {"rtFree"}},

@@ -259,7 +259,7 @@ private:
 
 class HijackedFuncOfDeviceReset : public decltype(HijackedFuncHelper(&rtDeviceReset)) {
 public:
-    explicit HijackedFuncOfDeviceReset();
+    explicit HijackedFuncOfDeviceReset(bool force = false);
     void Pre(int32_t devId) override;
     rtError_t Call(int32_t devId) override;
     rtError_t Post(rtError_t ret) override;

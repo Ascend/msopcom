@@ -29,8 +29,8 @@
 #include "runtime/inject_helpers/InteractHelper.h"
 #include "runtime/inject_helpers/MemoryDataCollect.h"
 
-HijackedFuncOfAclrtResetDeviceImpl::HijackedFuncOfAclrtResetDeviceImpl()
-    : HijackedFuncType(AclRuntimeLibName(), "aclrtResetDeviceImpl"), devId_{0} {}
+HijackedFuncOfAclrtResetDeviceImpl::HijackedFuncOfAclrtResetDeviceImpl(bool force)
+    : HijackedFuncType(AclRuntimeLibName(), force ? "aclrtResetDeviceForceImpl" : "aclrtResetDeviceImpl"), devId_{0} {}
 
 void HijackedFuncOfAclrtResetDeviceImpl::Pre(int32_t devId)
 {

@@ -54,7 +54,7 @@ private:
 
 class HijackedFuncOfAclrtResetDeviceImpl : public decltype(AscendclImpHijackedType(&aclrtResetDeviceImpl)) {
 public:
-    explicit HijackedFuncOfAclrtResetDeviceImpl();
+    explicit HijackedFuncOfAclrtResetDeviceImpl(bool force = false);
     void Pre(int32_t devId) override;
     aclError Call(int32_t devId) override;
     aclError Post(aclError ret) override;
