@@ -672,18 +672,9 @@ extern "C" aclError aclrtGetHardwareSyncAddrImpl(void **addr)
     if (ret == ACL_SUCCESS && addr != nullptr && *addr != nullptr) {
         int32_t deviceId = -1;
         if (aclrtGetDeviceImplOrigin(&deviceId) == ACL_SUCCESS && deviceId >= 0) {
-            // 公开接口不返回长度，通过原始 Runtime 接口查询同一设备的实际映射范围。
-            uint64_t base = 0;
-            uint32_t size = 0;
-            const auto queryRet = rtGetC2cCtrlAddrOrigin(&base, &size);
-            // 仅登记与公开接口地址一致的有效范围，补充查询失败不改变公开接口的返回值。
-            if (queryRet != RT_ERROR_NONE || base != reinterpret_cast<uint64_t>(*addr) ||
-                size == 0 || size > UINT64_MAX - base) {
-                WARN_LOG("aclrtGetHardwareSyncAddrImpl: skip C2C registration, device=%d ret=%d "
-                    "addr=%p base=0x%llx size=%u", deviceId, queryRet, *addr,
-                    static_cast<unsigned long long>(base), size);
-                return ret;
-            }
+            // 硬件同步地址对应 8 字节寄存器，无需额外调用 Runtime 查询长度。
+            constexpr uint32_t size = 8;
+            const auto base = reinterpret_cast<uint64_t>(*addr);
             DeviceContext::Instance(deviceId).RememberC2cCtrlRange(base, size);
             DEBUG_LOG("aclrtGetHardwareSyncAddrImpl: device=%d base=0x%llx size=%u", deviceId,
                 static_cast<unsigned long long>(base), size);
