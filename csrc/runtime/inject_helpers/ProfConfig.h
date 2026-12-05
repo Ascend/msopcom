@@ -64,6 +64,8 @@ public:
 
     bool IsSimulator() const { return profConfig_.isSimulator; }
 
+    bool IsDeviceKernelReplay() const { return !IsSimulator() && !IsAppReplay() && !IsRangeReplay(); }
+
     bool IsEnablePmSampling() const { return profConfig_.pmSamplingEnable; }
 
     bool IsInstrTimelineEnabled() const { return profConfig_.dbiFlag & DBI_FLAG_INSTR_PROF_DFX; }
@@ -96,7 +98,7 @@ public:
 
     std::string GetInstrTimelinePipe() const;
 
-    std::string GetOutputPathFromRemote(const std::string &kernelName, int32_t deviceId);
+    std::string GetOutputPathFromRemote(const std::string &kernelName, int32_t deviceId, int32_t streamId = -1);
 
     bool PostNotify(ProcessCtrl::Rsp &rsp); // 采集后通信
 
@@ -121,6 +123,6 @@ private:
     std::string socVersion_;
     bool isAppReplay_ {false};
     bool isRangeReplay_ {false};
-    bool isCaLogTrans_ {false};
+    bool isCaLogTrans_{false};
 };
 #endif // __PROF_TYPE_H__

@@ -17,6 +17,7 @@
 #ifndef MSOPT_REGISTER_MSOPPROF_FUNC_H
 #define MSOPT_REGISTER_MSOPPROF_FUNC_H
 
+#include <atomic>
 #include <map>
 #include "include/thirdparty/prof.h"
 #include "ProfOriginal.h"
@@ -67,9 +68,13 @@ public:
     static RegisterMsopprofProfileCallback *Instance();
     ~RegisterMsopprofProfileCallback();
     void RegisterFuncMsprof();
+    void SetStreamExpandStatus(uint8_t status) { streamExpandStatus_.store(static_cast<int32_t>(status)); }
+    int32_t GetStreamExpandStatus() const { return streamExpandStatus_.load(); }
+    void ResetStreamExpandStatus() { streamExpandStatus_.store(-1); }
 
 private:
     std::map<uint32_t, VOID_PTR> callBackFuncMap;
+    std::atomic<int32_t> streamExpandStatus_{-1};
     bool register_ = false;
 };
 

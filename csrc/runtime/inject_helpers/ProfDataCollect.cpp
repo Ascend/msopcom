@@ -27,7 +27,9 @@
 #include <elf.h>
 
 #include "ProfConfig.h"
+#include "profapi/RegisterMsopprofProfileCallback.h"
 #include "KernelContext.h"
+#include "core/FuncSelector.h"
 #include "DeviceContext.h"
 #include "ProfTask.h"
 #include "L2CacheCleaner.h"
@@ -98,6 +100,7 @@ static void HandleSigInt(int32_t signo) {
 class DataCollect {
 public:
     int32_t deviceId_ = 0;
+    int32_t streamId_ = -1;
     std::string outputPath_;
     std::string kernelName_;
     LaunchContextSP launchCtx_{nullptr};
@@ -108,7 +111,8 @@ public:
     static std::map<int32_t, uint32_t> deviceReplayCountMap_;
     static std::mutex rangeConfigMutex_;
     static std::map<std::thread::id, RangeReplayConfig> threadRangeConfigMap_;
-    explicit DataCollect(const LaunchContextSP &ctx, bool isInitOutput = true);
+    explicit DataCollect(const LaunchContextSP &ctx, bool isInitOutput = true, rtStream_t legacyStream = nullptr,
+        const std::string &legacyKernelName = "");
     virtual bool ProfData(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc) { return false; }
     virtual bool InstrProfData(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc) { return false; }
     virtual bool ProfData(bool executionSucceeded) { return false; }
@@ -192,8 +196,9 @@ private:
 };
 class DataCollectInDevice : public DataCollect {
 public:
-    explicit DataCollectInDevice(const LaunchContextSP &ctx, bool isInitOutput = true)
-        : DataCollect(ctx, isInitOutput) {
+    explicit DataCollectInDevice(const LaunchContextSP &ctx, bool isInitOutput = true,
+        rtStream_t legacyStream = nullptr, const std::string &legacyKernelName = "")
+        : DataCollect(ctx, isInitOutput, legacyStream, legacyKernelName) {
         taskPtr_ = ProfTaskFactory::Create();
     }
     virtual ~DataCollectInDevice() = default;
@@ -274,6 +279,7 @@ private:
     bool RangeReplayInit(bool &needReplay);
     void SaveFrequency(const string &outputPath) const;
     bool RangeReplayOnce(rtStream_t stream, const aclmdlRI &modelRI);
+    bool SyncBeforeCollect(rtStream_t stream, bool isMC2);
 
     std::unique_ptr<L2CacheCleaner> l2CacheCleaner_;
     SimulatorLauncher simulatorLauncher;
@@ -283,9 +289,25 @@ private:
     int64_t ratedFreq_{-1};
     std::unique_ptr<ProfTask> taskPtr_;
     bool profL2cacheEvict_ = false;
+    bool deviceDrained_ = false;
 };
 
-DataCollect::DataCollect(const LaunchContextSP &ctx, bool isInitOutput) {
+static std::recursive_mutex &GetDeviceProfMutex(int32_t devId) {
+    static std::mutex mapMtx;
+    static std::map<int32_t, std::recursive_mutex> mtxMap;
+    std::lock_guard<std::mutex> lk(mapMtx);
+    return mtxMap[devId];
+}
+
+std::unique_lock<std::recursive_mutex> ProfDataCollect::AcquireDeviceLock() {
+    if (IsOpProf() && ProfConfig::Instance().IsDeviceKernelReplay()) {
+        return std::unique_lock<std::recursive_mutex>(GetDeviceProfMutex(DeviceContext::GetRunningDeviceId()));
+    }
+    return {};
+}
+
+DataCollect::DataCollect(
+    const LaunchContextSP &ctx, bool isInitOutput, rtStream_t legacyStream, const std::string &legacyKernelName) {
     if (ctx != nullptr &&
         ctx->GetFuncContext()->GetRegisterContext()->GetBinaryType() ==
             aclrtBinaryLoadOptionType::ACL_RT_BINARY_LOAD_OPT_CPU_KERNEL_MODE) {
@@ -298,34 +320,31 @@ DataCollect::DataCollect(const LaunchContextSP &ctx, bool isInitOutput) {
     if (!isInitOutput) {
         return;
     }
-    constexpr uint32_t unixFileNameLimit = 255; // unix file name max limits is 255
-    constexpr uint32_t kernelNameReserved = 72; // too long kernel name reserved 72
     if (MsTx::Instance().IsInMstxRange()) {
         if (ctx == nullptr) {
-            kernelName_ = KernelContext::Instance().GetLaunchName();
+            kernelName_ = !legacyKernelName.empty() ? legacyKernelName : KernelContext::Instance().GetLaunchName();
         } else {
             launchCtx_ = ctx;
             kernelName_ = launchCtx_->GetFuncContext() != nullptr ? launchCtx_->GetFuncContext()->GetKernelName() : "";
         }
-    }
-    std::string kernelName(kernelName_);
-    // if output path too long,hash kernel name
-    if (kernelName.size() >= unixFileNameLimit) {
-        // hash kernel name
-        size_t hashLen = kernelName.size() - kernelNameReserved;
-        auto hashStr = kernelName.substr(kernelNameReserved, hashLen);
-        std::hash<std::string> hashFunc;
-        size_t hashValue = hashFunc(hashStr);
-        kernelName = kernelName.substr(0, kernelNameReserved) + "_" + std::to_string(hashValue);
     }
     hasSimt_ = launchCtx_ != nullptr ? launchCtx_->GetFuncContext()->GetRegisterContext()->HasSimtSymbol()
                                      : KernelContext::Instance().HasSimtSymbol();
     if (ProfConfig::Instance().IsSimulatorLaunchedByDevice()) {
         outputPath_ = GetEnv(MSOPPROF_OUTPUT_DUMP_PATH_ENV);
     } else {
-        outputPath_ = ProfConfig::Instance().GetOutputPathFromRemote(kernelName, devId);
-        std::lock_guard<std::mutex> lk(outputMutex_);
-        deviceOutputPathMap_[devId] = outputPath_;
+        const auto stream = ctx ? ctx->GetLaunchParam().stream : legacyStream;
+        if (!ProfConfig::Instance().IsSimulator()) {
+            streamId_ = DeviceContext::GetStreamId(stream, ctx != nullptr);
+        }
+        outputPath_ = ProfConfig::Instance().GetOutputPathFromRemote(kernelName_, devId, streamId_);
+        {
+            std::lock_guard<std::mutex> lk(outputMutex_);
+            deviceOutputPathMap_[devId] = outputPath_;
+        }
+        if (outputPath_.empty()) {
+            return;
+        }
     }
     if (!outputPath_.empty() && !MkdirRecusively(outputPath_)) {
         WARN_LOG("Output path create failed, path is: %s", outputPath_.c_str());
@@ -790,6 +809,11 @@ bool DataCollectInDevice::InitMemoryChartLayout(
     return true;
 }
 
+static uint64_t NextDbiSampleId() {
+    static std::atomic<uint64_t> seq{0};
+    return seq.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 void DataCollectInDevice::GenDBIData(uint64_t memSize, uint8_t *memInfo) {
     DEBUG_LOG("Gen DBI data, memSize is %lu", memSize);
     if (memSize == 0) {
@@ -804,6 +828,7 @@ void DataCollectInDevice::GenDBIData(uint64_t memSize, uint8_t *memInfo) {
     }
     std::vector<uint8_t> memInfoHost(blockDataSize);
     const uint64_t count = memSize / blockMemSize;
+    const uint64_t sampleId = NextDbiSampleId();
     uint64_t droppedTotal = 0;
     uint64_t corruptedSegTotal = 0;
     for (uint64_t i = 0; i < count; ++i) {
@@ -868,7 +893,7 @@ void DataCollectInDevice::GenDBIData(uint64_t memSize, uint8_t *memInfo) {
         if (totalCount == 0 && totalDropped == 0) {
             continue;
         }
-        DBIDataHeader dbiDataHeader{totalCount, payloadSize, totalDropped, static_cast<uint16_t>(i), 0};
+        DBIDataHeader dbiDataHeader{totalCount, payloadSize, totalDropped, static_cast<uint16_t>(i), 0, sampleId};
         ProfPacketHead head{ProfPacketType::DBI_DATA,
             static_cast<uint32_t>(payloadSize + sizeof(dbiDataHeader))};
         std::string msg = Serialize(head, dbiDataHeader);
@@ -887,7 +912,7 @@ void DataCollectInDevice::GenDBIData(uint64_t memSize, uint8_t *memInfo) {
     if (corruptedSegTotal > 0) {
         WARN_LOG("MemoryChart found %lu corrupted segments, result may be incomplete", corruptedSegTotal);
     }
-    DBIDataHeader dbiHeader{0, outputPath_.size(), 0, 0, 1};
+    DBIDataHeader dbiHeader{0, outputPath_.size(), 0, 0, 1, sampleId};
     ProfPacketHead head{ProfPacketType::DBI_DATA, static_cast<uint32_t>(dbiHeader.length + sizeof(dbiHeader))};
     ProfConfig::Instance().SendMsg(Serialize(head, dbiHeader) + outputPath_);
 }
@@ -1112,6 +1137,37 @@ bool DataCollectInDevice::KernelReplay(rtStream_t stream, const std::function<bo
     return funcRet;
 }
 
+bool DataCollectInDevice::SyncBeforeCollect(rtStream_t stream, bool isMC2) {
+    auto chipType = GetProductTypeBySocVersion(DeviceContext::Local().GetSocVersion());
+    const bool supportDeviceSync = IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND910B_SERIES) ||
+        IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND910_93_SERIES) ||
+        IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND950_SERIES);
+    const bool isLccl = KernelContext::Instance().GetLcclFlag();
+    if (ProfConfig::Instance().IsDeviceKernelReplay() && supportDeviceSync && !deviceDrained_ && !isMC2 && !isLccl) {
+        if (aclrtSynchronizeDeviceWithTimeoutImplOrigin(SYNCHRONIZE_TIME_OUT) != ACL_SUCCESS) {
+            WARN_LOG("Synchronize device before profiling failed on device %d.", deviceId_);
+            return false;
+        }
+        deviceDrained_ = true;
+        return true;
+    }
+    // MC2/LCCL 有意不做整卡排空：整卡同步会改变 MC2 的 warmup/重放下发顺序；而 LCCL 标志
+    // (KernelContext::SetLcclFlag) 是设备级且只置真不复位，本设备一旦采集过 LCCL 算子即保持为真，
+    // 后续算子同样走此分支。代价是这些样本只排空目标流，同卡其他流上未经劫持入口提交的
+    // DMA/AICPU 在途任务不被排空，PMU/L2Cache 等设备级计数器可能计入跨流活动。
+    // 该降级为有意的保守处理，按进程提示一次，便于定位数据归属偏差。
+    if (ProfConfig::Instance().IsDeviceKernelReplay() && supportDeviceSync && (isMC2 || isLccl)) {
+        static std::once_flag skipDeviceDrainOnce;
+        std::call_once(skipDeviceDrainOnce, [this]() {
+            INFO_LOG("Device drain is skipped for MC2/LCCL kernels on device %d, only the target stream is "
+                     "synchronized. Device-level counters may include activity from other streams.",
+                deviceId_);
+        });
+    }
+    aclrtSynchronizeStreamImplOrigin(stream);
+    return true;
+}
+
 bool DataCollectInDevice::InstrProfData(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc) {
     if (ProfConfig::Instance().IsRangeReplay()) {
         return false;
@@ -1124,13 +1180,15 @@ bool DataCollectInDevice::InstrProfData(rtStream_t stream, const std::function<b
         return false;
     }
     bool isMC2 = KernelContext::Instance().GetMC2Flag();
+    if (!SyncBeforeCollect(stream, isMC2)) {
+        return false;
+    }
     if (!ProfConfig::Instance().IsAppReplay() && !KernelContext::Instance().GetLcclFlag() && !isMC2 &&
         !MemoryContext::Instance().Backup()) {
         INFO_LOG("memoryContext failed!");
         return false;
     }
     DEBUG_LOG("Start instr profiling on device %d, kernel: %s", deviceId_, kernelName_.c_str());
-    aclrtSynchronizeStreamImplOrigin(stream);
     auto ret = KernelLaunchForInstrProf(stream, kernelLaunchFunc);
     return ret;
 }
@@ -1304,14 +1362,16 @@ bool DataCollectInDevice::ProfData(rtStream_t stream, const std::function<bool(v
         SaveBasicInfo();
         return true;
     }
+    bool isMC2 = KernelContext::Instance().GetMC2Flag();
+    if (!SyncBeforeCollect(stream, isMC2)) {
+        return false;
+    }
     if (!ProfConfig::Instance().IsAppReplay() && !KernelContext::Instance().GetLcclFlag() &&
         !MemoryContext::Instance().Backup()) {
         INFO_LOG("memoryContext failed!");
         return false;
     }
     INFO_LOG("Start profiling on device %d, kernel: %s", deviceId_, kernelName_.c_str());
-    aclrtSynchronizeStreamImplOrigin(stream);
-    bool isMC2 = KernelContext::Instance().GetMC2Flag();
     if (isMC2) {
         // kernel warmup, profiling do not take into account
         AicpuLaunchArgs &aicpuLaunchArgs = KernelContext::GetAicpuLaunchArgs();
@@ -1442,6 +1502,13 @@ void DataCollectInDevice::SaveBasicInfo() {
     outFile << "Block Dim=" << blockDim << "\n";
     outFile << "Run Soc Version=" << runSocVersion << "\n";
     outFile << "Device Id=" << deviceId_ << "\n";
+    if (streamId_ >= 0) {
+        outFile << "Stream Id=" << streamId_ << "\n";
+    }
+    const int32_t streamExpand = RegisterMsopprofProfileCallback::Instance()->GetStreamExpandStatus();
+    if (streamExpand >= 0) {
+        outFile << "Stream Expand=" << streamExpand << "\n";
+    }
     if (!ProfConfig::Instance().IsAppReplay()) {
         outFile << "Pid=" << getpid() << "\n";
     }
@@ -1497,6 +1564,14 @@ ProfDataCollect::ProfDataCollect(const LaunchContextSP &ctx, bool isInitOutput) 
     }
 }
 
+ProfDataCollect::ProfDataCollect(rtStream_t legacyStream, const std::string &legacyKernelName) {
+    if (ProfConfig::Instance().IsSimulator()) {
+        dataCollect_ = MakeShared<DataCollectWithSimulator>(nullptr);
+    } else {
+        dataCollect_ = MakeShared<DataCollectInDevice>(nullptr, true, legacyStream, legacyKernelName);
+    }
+}
+
 bool ProfDataCollect::InstrProfData(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc) {
     return dataCollect_->InstrProfData(stream, kernelLaunchFunc);
 }
@@ -1525,6 +1600,9 @@ void ProfDataCollect::TerminateInAdvance() const {
 }
 
 void ProfDataCollect::PostProcess() const {
+    if (dataCollect_->outputPath_.empty()) {
+        return;
+    }
     // 与服务端进行采集后通信
     ProcessCtrl::Rsp rsp{};
     if (ProfConfig::Instance().PostNotify(rsp) && rsp.termination != 0) {
@@ -1577,6 +1655,9 @@ bool ProfDataCollect::IsWarpTimelineNeedGen() {
 }
 
 bool ProfDataCollect::IsNeedRunOriginLaunch() {
+    if (!IsNeedProf()) {
+        return true;
+    }
     const auto &config = ProfConfig::Instance().GetConfig();
     // application模式下只有bbcount桩才需要调用origin，其他模式都不需要，因为bbcount桩需要依赖Call这次运行。
     // 所有通算融合算子都不需要调用origin

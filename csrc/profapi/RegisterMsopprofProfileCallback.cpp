@@ -22,7 +22,20 @@
 #include "utils/FileSystem.h"
 #include "utils/InjectLogger.h"
 
-int32_t MsprofCompactInfoReportCallbackImpl(uint32_t agingFlag, const VOID_PTR data, uint32_t len) { return 0; }
+int32_t MsprofCompactInfoReportCallbackImpl(uint32_t agingFlag, const VOID_PTR data, uint32_t len) {
+    (void)agingFlag;
+    if (data == nullptr || len < sizeof(MsprofCompactInfo)) {
+        return 0;
+    }
+    const auto *compactData = static_cast<const MsprofCompactInfo *>(data);
+    if (compactData->level == MSPROF_REPORT_RUNTIME_LEVEL &&
+        compactData->type == MSPROF_REPORT_RUNTIME_STREAM_EXPAND_TYPE) {
+        const uint8_t expandStatus = compactData->data.streamExpandInfo.expandStatus;
+        RegisterMsopprofProfileCallback::Instance()->SetStreamExpandStatus(expandStatus);
+        DEBUG_LOG("Received runtime stream expand status: %u", static_cast<uint32_t>(expandStatus));
+    }
+    return 0;
+}
 
 int32_t MsprofReportAdditionalInfoCallbackImpl(uint32_t agingFlag, const VOID_PTR data, uint32_t len) {
     int32_t device = DeviceContext::GetRunningDeviceId();

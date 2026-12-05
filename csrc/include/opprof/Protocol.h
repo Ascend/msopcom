@@ -43,6 +43,7 @@ struct MstxProfConfig {
 struct ProfDataPathConfig {
     char kernelName[NAME_MAX_LENGTH];
     uint32_t deviceId;
+    int32_t streamId; // 本次调用的运行时流号，无法获取时填 -1。
 };
 #pragma pack(4)
 struct CollectLogStart {
@@ -88,7 +89,7 @@ struct MessageOfProfConfig {
     bool killAdvance {false};
     bool isDeviceToSimulator {false};
     bool isSimulator {false};
-    bool pmSamplingEnable {false};
+    bool pmSamplingEnable{false};
     TimelineMergeSelection timelineMergeConfigs[MAX_TIMELINE_MERGE_CONFIG_COUNT]{};
 };
 

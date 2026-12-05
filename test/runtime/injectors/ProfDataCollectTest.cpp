@@ -18,18 +18,21 @@
 
 #define private public
 #include "runtime/inject_helpers/ProfDataCollect.h"
+#include "core/FuncSelector.h"
 #include "runtime/inject_helpers/ProfConfig.h"
 #undef private
 
 #include <string>
 #include <vector>
 #include <thread>
+#include <future>
 #include <chrono>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 
 #include <gtest/gtest.h>
+#include "core/FunctionLoader.h"
 #include "runtime/inject_helpers/BBCountDumper.h"
 #include "runtime/inject_helpers/KernelContext.h"
 #include "runtime/inject_helpers/RegisterManager.h"
@@ -1170,6 +1173,7 @@ TEST(ProfDataCollect, Ascend910B_kernel_replay_all_success)
     MOCKER(aclrtMallocHostImplOrigin).expects(atMost(12)).will(returnValue(ACL_ERROR_BAD_ALLOC));
     MOCKER(aclrtFreeImplOrigin).expects(atMost(12)).will(returnValue(ACL_SUCCESS));
     MOCKER(aclrtSynchronizeStreamImplOrigin).expects(atMost(12)).will(returnValue(ACL_SUCCESS));
+    MOCKER(aclrtSynchronizeDeviceWithTimeoutImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
     MOCKER(aclrtSynchronizeStreamWithTimeoutImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
     MOCKER(prof_drv_start_origin).expects(atMost(20)).will(returnValue(0));
     MOCKER(prof_channel_poll_origin)
@@ -1182,4 +1186,377 @@ TEST(ProfDataCollect, Ascend910B_kernel_replay_all_success)
     ProfDataCollect profDataCollect;
     ASSERT_TRUE(profDataCollect.ProfData(stream, func));
     RemoveAll(path);
+}
+
+TEST_F(ProfDataCollectTest, device_lock_serializes_same_device_and_allows_different_devices) {
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(0));
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    FuncSelector::Instance().Set(ToolType::PROF);
+    MessageOfProfConfig config{};
+    config.isSimulator = true;
+    ProfConfig::Instance().Init(config);
+    {
+        auto unlocked = ProfDataCollect::AcquireDeviceLock();
+        EXPECT_FALSE(unlocked.owns_lock());
+    }
+
+    config.isSimulator = false;
+    ProfConfig::Instance().Init(config);
+
+    static std::atomic<std::thread::id> dev1ThreadId{};
+    dev1ThreadId.store(std::thread::id{});
+    struct DevRouter {
+        static int32_t GetRunningDeviceId() { return std::this_thread::get_id() == dev1ThreadId.load() ? 1 : 0; }
+    };
+    MOCKER(&DeviceContext::GetRunningDeviceId).stubs().will(invoke(&DevRouter::GetRunningDeviceId));
+
+    auto lock0 = ProfDataCollect::AcquireDeviceLock();
+    ASSERT_TRUE(lock0.owns_lock());
+
+    // 在主线程持有设备 0 锁期间，验证线程 B 可并发进入设备 1 临界区（全局锁将无法通过）
+    std::promise<void> dev1Entered;
+    std::promise<void> allowDev1Release;
+    auto dev1EnteredFuture = dev1Entered.get_future();
+    auto allowDev1ReleaseFuture = allowDev1Release.get_future();
+    std::thread diffDevice([&] {
+        dev1ThreadId.store(std::this_thread::get_id());
+        auto lock1 = ProfDataCollect::AcquireDeviceLock();
+        EXPECT_TRUE(lock1.owns_lock());
+        dev1Entered.set_value();
+        allowDev1ReleaseFuture.wait();
+    });
+    EXPECT_EQ(dev1EnteredFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    // 验证同设备线程 C 必须阻塞直到设备 0 释放锁
+    std::promise<void> sameDevStarted;
+    std::promise<void> sameDevEntered;
+    auto sameDevStartedFuture = sameDevStarted.get_future();
+    auto sameDevEnteredFuture = sameDevEntered.get_future();
+    std::thread sameDevice([&] {
+        sameDevStarted.set_value();
+        auto lock = ProfDataCollect::AcquireDeviceLock();
+        EXPECT_TRUE(lock.owns_lock());
+        sameDevEntered.set_value();
+    });
+    ASSERT_EQ(sameDevStartedFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(sameDevEnteredFuture.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+
+    lock0.unlock();
+    EXPECT_EQ(sameDevEnteredFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    allowDev1Release.set_value();
+    sameDevice.join();
+    diffDevice.join();
+
+    ProfConfig::Instance().Init(MessageOfProfConfig{});
+    FuncSelector::Instance().Set(ToolType::NONE);
+}
+
+// 本用例验证的是"命中流触发整卡排空 + 未命中流直接放行"，不覆盖 deviceDrained_ 的跨调用不变量；
+// 后者由 drains_device_once_per_instance_then_falls_back_to_stream_sync 看护。
+TEST_F(ProfDataCollectTest, multistream_drains_matched_launch_and_skips_unmatched_launch) {
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(0));
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    DeviceContext::Local().SetSocVersion("Ascend910B1");
+    MessageOfProfConfig config{};
+    ProfConfig::Instance().Init(config);
+    MOCKER(&DeviceContext::GetRunningDeviceId).stubs().will(returnValue(0));
+    MOCKER(&DeviceContext::GetStreamId).stubs().will(returnValue(7));
+
+    MOCKER(&ProfConfig::GetOutputPathFromRemote).stubs().will(returnValue(std::string{}));
+    MOCKER(&ProfConfig::PostNotify).expects(never()).will(returnValue(false));
+    {
+        ProfDataCollect unmatched(static_cast<rtStream_t>(nullptr), "Unmatched");
+        EXPECT_FALSE(unmatched.IsNeedProf());
+        EXPECT_TRUE(unmatched.IsNeedRunOriginLaunch());
+        unmatched.PostProcess();
+    }
+
+    GlobalMockObject::verify();
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(0));
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    MOCKER(&DeviceContext::GetRunningDeviceId).stubs().will(returnValue(0));
+    MOCKER(&DeviceContext::GetStreamId).stubs().will(returnValue(7));
+    MOCKER(&ProfConfig::GetOutputPathFromRemote).stubs().will(returnValue(path_));
+    MOCKER(&MemoryContext::Backup).stubs().will(returnValue(true));
+    MOCKER(&MemoryContext::Restore).stubs().will(returnValue(true));
+    MOCKER(aclrtSynchronizeDeviceWithTimeoutImplOrigin).expects(once()).will(returnValue(ACL_SUCCESS));
+    MOCKER(aclrtSynchronizeStreamImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
+    MOCKER(aclrtSynchronizeStreamWithTimeoutImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
+    MOCKER(prof_drv_start_origin).stubs().will(returnValue(0));
+    MOCKER(prof_stop_origin).stubs().will(returnValue(0));
+    MOCKER(prof_channel_poll_origin).stubs().will(returnValue(0));
+    MOCKER(halGetDeviceInfoOrigin).stubs().will(returnValue(tagDrvError::DRV_ERROR_NONE));
+    MOCKER(halGetDeviceInfoByBuffOrigin).stubs().will(returnValue(tagDrvError::DRV_ERROR_NONE));
+    {
+        ProfDataCollect matched(static_cast<rtStream_t>(nullptr), "MatchedKernel");
+        EXPECT_TRUE(matched.IsNeedProf());
+        EXPECT_TRUE(matched.ProfData(nullptr, [] { return true; }));
+        std::ifstream infoFile(JoinPath({path_, "op_basic_info.txt"}));
+        std::string content((std::istreambuf_iterator<char>(infoFile)), std::istreambuf_iterator<char>());
+        EXPECT_NE(content.find("Stream Id=7\n"), std::string::npos);
+    }
+    ProfConfig::Instance().Init(MessageOfProfConfig{});
+}
+
+TEST_F(ProfDataCollectTest, memory_chart_gen_dbi_data_stamps_distinct_sample_ids) {
+    struct PacketSample {
+        uint16_t blockId;
+        uint16_t endFlag;
+        uint64_t sampleId;
+    };
+    static std::vector<PacketSample> captured;
+    captured.clear();
+    struct Capture {
+        static ssize_t Notify(LocalProcess *, std::string msg) {
+            if (msg.size() >= sizeof(ProfPacketHead) + sizeof(DBIDataHeader)) {
+                ProfPacketHead head{};
+                std::memcpy(&head, msg.data(), sizeof(head));
+                if (head.type == ProfPacketType::DBI_DATA) {
+                    DBIDataHeader hdr{};
+                    std::memcpy(&hdr, msg.data() + sizeof(ProfPacketHead), sizeof(hdr));
+                    captured.push_back({hdr.blockId, hdr.endFlag, hdr.sampleId});
+                }
+            }
+            return static_cast<ssize_t>(msg.size());
+        }
+        static aclError Memcpy(void *dst, size_t destMax, const void *src, size_t count, aclrtMemcpyKind) {
+            if (dst == nullptr || src == nullptr || count > destMax) {
+                return ACL_ERROR_INTERNAL_ERROR;
+            }
+            std::memcpy(dst, src, count);
+            return ACL_SUCCESS;
+        }
+    };
+    MOCKER(&LocalProcess::Notify).stubs().will(invoke(&Capture::Notify));
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    DeviceContext::Local().SetSocVersion("Ascend910B1");
+    ProfConfig::Instance().Init(MessageOfProfConfig{});
+    MOCKER(&ProfConfig::GetOutputPathFromRemote).stubs().will(returnValue(path_));
+    MOCKER(aclrtMemcpyImplOrigin).stubs().will(invoke(&Capture::Memcpy));
+
+    const uint64_t blockDataSize = GetMemoryChartBlockDataSize(false);
+    const uint64_t blockMemSize = blockDataSize + BLOCK_GAP;
+    const uint64_t segmentArea = blockDataSize - sizeof(BlockHeader);
+    std::vector<uint8_t> devBuf(blockMemSize * 2U, 0U);
+    for (uint64_t blk = 0; blk < 2U; ++blk) {
+        uint8_t *blkPtr = devBuf.data() + blk * blockMemSize;
+        auto *blkHdr = reinterpret_cast<BlockHeader *>(blkPtr);
+        blkHdr->threadNum = 0U;
+        blkHdr->length = MC_LAYOUT_TAG;
+        auto *segHdr =
+            reinterpret_cast<MemoryChartSegmentHeader *>(blkPtr + MemoryChartSegmentOffsetInBlock(segmentArea, 0U, 0U));
+        segHdr->count = 1U;
+        segHdr->length = MC_MIN_RECORD_BYTES;
+        segHdr->dropped = 0U;
+    }
+
+    ProfDataCollect collector;
+    collector.GenDBIData(devBuf.size(), devBuf.data());
+    collector.GenDBIData(devBuf.size(), devBuf.data());
+
+    ASSERT_EQ(captured.size(), 6U);
+    // 第 1 次采样：2 个数据包 + 1 个结束包，sampleId 全部一致且非 0
+    EXPECT_EQ(captured[0].endFlag, 0U);
+    EXPECT_EQ(captured[1].endFlag, 0U);
+    EXPECT_EQ(captured[2].endFlag, 1U);
+    EXPECT_NE(captured[2].sampleId, 0U);
+    EXPECT_EQ(captured[0].sampleId, captured[2].sampleId);
+    EXPECT_EQ(captured[1].sampleId, captured[2].sampleId);
+    // 第 2 次采样：2 个数据包 + 1 个结束包，sampleId 一致且与第 1 次不同
+    EXPECT_EQ(captured[3].endFlag, 0U);
+    EXPECT_EQ(captured[4].endFlag, 0U);
+    EXPECT_EQ(captured[5].endFlag, 1U);
+    EXPECT_NE(captured[5].sampleId, 0U);
+    EXPECT_EQ(captured[3].sampleId, captured[5].sampleId);
+    EXPECT_EQ(captured[4].sampleId, captured[5].sampleId);
+    EXPECT_NE(captured[2].sampleId, captured[5].sampleId);
+}
+
+TEST_F(ProfDataCollectTest, drains_device_once_per_instance_then_falls_back_to_stream_sync) {
+    // deviceDrained_ 的不变量是跨调用的：同一采集实例上 SyncBeforeCollect 被多次调用时，
+    // 只有第一次做整卡排空，后续必须回落到目标流同步。单次 ProfData 的用例无法证伪该状态机，
+    // 这里按 ProfPreForInstrProf 的真实顺序（InstrProfData -> InstrProfData -> ProfData）构造多次调用。
+    static std::vector<std::string> syncEvents;
+    struct SyncSpy {
+        static aclError SyncDevice(int32_t) {
+            syncEvents.emplace_back("drain");
+            return ACL_SUCCESS;
+        }
+        static aclError SyncStream(aclrtStream) {
+            syncEvents.emplace_back("stream");
+            return ACL_SUCCESS;
+        }
+    };
+    syncEvents.clear();
+
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(0));
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    DeviceContext::Local().SetSocVersion("Ascend910B1");
+    MessageOfProfConfig config{};
+    config.profWarmUpTimes = 0;
+    ProfConfig::Instance().Init(config);
+    MOCKER(&DeviceContext::GetRunningDeviceId).stubs().will(returnValue(0));
+    MOCKER(&DeviceContext::GetStreamId).stubs().will(returnValue(5));
+    MOCKER(&ProfConfig::GetOutputPathFromRemote).stubs().will(returnValue(path_));
+    MOCKER(&MemoryContext::Backup).stubs().will(returnValue(true));
+    MOCKER(&MemoryContext::Restore).stubs().will(returnValue(true));
+    MOCKER(&KernelContext::GetMC2Flag).stubs().will(returnValue(false));
+    MOCKER(&KernelContext::GetLcclFlag).stubs().will(returnValue(false));
+    MOCKER(aclrtSynchronizeStreamWithTimeoutImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
+    MOCKER(prof_drv_start_origin).stubs().will(returnValue(0));
+    MOCKER(prof_stop_origin).stubs().will(returnValue(0));
+    MOCKER(prof_channel_poll_origin).stubs().will(returnValue(0));
+    MOCKER(halGetDeviceInfoOrigin).stubs().will(returnValue(tagDrvError::DRV_ERROR_NONE));
+    MOCKER(halGetDeviceInfoByBuffOrigin).stubs().will(returnValue(tagDrvError::DRV_ERROR_NONE));
+    // 本用例共构造 2 个采集实例，每个实例只允许排空一次，故整卡同步总次数恰好为 2；
+    // 每个实例内部"仅首次排空"的不变量由下面的事件序列断言
+    MOCKER(aclrtSynchronizeDeviceWithTimeoutImplOrigin).expects(exactly(2)).will(invoke(&SyncSpy::SyncDevice));
+    MOCKER(aclrtSynchronizeStreamImplOrigin).stubs().will(invoke(&SyncSpy::SyncStream));
+    {
+        ProfDataCollect collector(static_cast<rtStream_t>(nullptr), "DrainOnceKernel");
+        ASSERT_TRUE(collector.IsNeedProf());
+        // 第 1 次采集：走整卡排空
+        EXPECT_TRUE(collector.InstrProfData(nullptr, [] { return true; }));
+        ASSERT_EQ(syncEvents.size(), 1U);
+        EXPECT_EQ(syncEvents[0], "drain");
+        // 第 2、3 次采集：deviceDrained_ 已置真，必须回落到目标流同步
+        EXPECT_TRUE(collector.InstrProfData(nullptr, [] { return true; }));
+        EXPECT_TRUE(collector.ProfData(nullptr, [] { return true; }));
+        ASSERT_EQ(syncEvents.size(), 3U);
+        EXPECT_EQ(syncEvents[1], "stream");
+        EXPECT_EQ(syncEvents[2], "stream");
+    }
+    // 新实例不继承上一次的排空状态，否则跨 launch 的样本会缺少排空
+    syncEvents.clear();
+    {
+        ProfDataCollect fresh(static_cast<rtStream_t>(nullptr), "DrainOnceKernelAgain");
+        ASSERT_TRUE(fresh.IsNeedProf());
+        EXPECT_TRUE(fresh.ProfData(nullptr, [] { return true; }));
+        ASSERT_EQ(syncEvents.size(), 1U);
+        EXPECT_EQ(syncEvents[0], "drain");
+    }
+    ProfConfig::Instance().Init(MessageOfProfConfig{});
+}
+
+TEST_F(ProfDataCollectTest, drain_device_before_backup_and_abort_on_drain_failure) {
+    static std::vector<std::string> events;
+    struct OrderSpy {
+        static aclError SyncDeviceSuccess(int32_t) {
+            events.emplace_back("drain");
+            return ACL_SUCCESS;
+        }
+        static aclError SyncDeviceFail(int32_t) {
+            events.emplace_back("drain_fail");
+            return ACL_ERROR_INTERNAL_ERROR;
+        }
+        static bool Backup(MemoryContext *) {
+            events.emplace_back("backup");
+            return true;
+        }
+    };
+
+    auto setupCommon = [&]() {
+        events.clear();
+        MOCKER(&LocalProcess::Notify).stubs().will(returnValue(0));
+        MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+        DeviceContext::Local().SetSocVersion("Ascend910B1");
+        MessageOfProfConfig config{};
+        config.profWarmUpTimes = 0;
+        ProfConfig::Instance().Init(config);
+        MOCKER(&DeviceContext::GetRunningDeviceId).stubs().will(returnValue(0));
+        MOCKER(&DeviceContext::GetStreamId).stubs().will(returnValue(3));
+        MOCKER(&ProfConfig::GetOutputPathFromRemote).stubs().will(returnValue(path_));
+        MOCKER(&MemoryContext::Restore).stubs().will(returnValue(true));
+        MOCKER(aclrtSynchronizeStreamImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
+        MOCKER(aclrtSynchronizeStreamWithTimeoutImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
+        MOCKER(prof_drv_start_origin).stubs().will(returnValue(0));
+        MOCKER(prof_stop_origin).stubs().will(returnValue(0));
+        MOCKER(prof_channel_poll_origin).stubs().will(returnValue(0));
+        MOCKER(halGetDeviceInfoOrigin).stubs().will(returnValue(tagDrvError::DRV_ERROR_NONE));
+        MOCKER(halGetDeviceInfoByBuffOrigin).stubs().will(returnValue(tagDrvError::DRV_ERROR_NONE));
+        MOCKER(&KernelContext::GetMC2Flag).stubs().will(returnValue(false));
+        MOCKER(&KernelContext::GetLcclFlag).stubs().will(returnValue(false));
+    };
+
+    // 1. ProfData：整卡排空必须早于 MemoryContext::Backup
+    setupCommon();
+    MOCKER(aclrtSynchronizeDeviceWithTimeoutImplOrigin).stubs().will(invoke(&OrderSpy::SyncDeviceSuccess));
+    MOCKER(&MemoryContext::Backup).stubs().will(invoke(&OrderSpy::Backup));
+    {
+        ProfDataCollect collector(static_cast<rtStream_t>(nullptr), "OrderProfData");
+        EXPECT_TRUE(collector.ProfData(nullptr, [] { return true; }));
+        ASSERT_GE(events.size(), 2U);
+        EXPECT_EQ(events[0], "drain");
+        EXPECT_EQ(events[1], "backup");
+    }
+
+    // 2. InstrProfData：整卡排空同样早于 MemoryContext::Backup
+    GlobalMockObject::verify();
+    setupCommon();
+    MOCKER(aclrtSynchronizeDeviceWithTimeoutImplOrigin).stubs().will(invoke(&OrderSpy::SyncDeviceSuccess));
+    MOCKER(&MemoryContext::Backup).stubs().will(invoke(&OrderSpy::Backup));
+    {
+        ProfDataCollect collector(static_cast<rtStream_t>(nullptr), "OrderInstrProf");
+        EXPECT_TRUE(collector.InstrProfData(nullptr, [] { return true; }));
+        ASSERT_GE(events.size(), 2U);
+        EXPECT_EQ(events[0], "drain");
+        EXPECT_EQ(events[1], "backup");
+    }
+
+    // 3. 排空失败时终止采集，不调用 Backup，且不置 deviceDrained_（再次调用会重试排空）
+    GlobalMockObject::verify();
+    setupCommon();
+    MOCKER(aclrtSynchronizeDeviceWithTimeoutImplOrigin).stubs().will(invoke(&OrderSpy::SyncDeviceFail));
+    MOCKER(&MemoryContext::Backup).expects(never()).will(returnValue(true));
+    {
+        ProfDataCollect collector(static_cast<rtStream_t>(nullptr), "DrainFailKernel");
+        EXPECT_FALSE(collector.ProfData(nullptr, [] { return true; }));
+        EXPECT_FALSE(collector.InstrProfData(nullptr, [] { return true; }));
+        ASSERT_EQ(events.size(), 2U);
+        EXPECT_EQ(events[0], "drain_fail");
+        EXPECT_EQ(events[1], "drain_fail");
+    }
+    ProfConfig::Instance().Init(MessageOfProfConfig{});
+}
+
+TEST_F(ProfDataCollectTest, get_stream_id_supports_default_explicit_and_failure) {
+    struct StreamQueryStub {
+        static int32_t QuerySuccess(void *stream, int32_t *id) {
+            if (id == nullptr) {
+                return -1;
+            }
+            *id = (stream == nullptr) ? 0 : 9;
+            return 0;
+        }
+        static int32_t QueryFail(void *, int32_t *id) {
+            if (id != nullptr) {
+                *id = 42;
+            }
+            return -1;
+        }
+    };
+
+    // 默认流（nullptr）和显式流均可由底层查询函数返回对应 streamId
+    MOCKER(&func_injection::register_function::FunctionRegister::Get)
+        .stubs()
+        .will(returnValue(reinterpret_cast<void *>(&StreamQueryStub::QuerySuccess)));
+    EXPECT_EQ(DeviceContext::GetStreamId(nullptr, false), 0);
+    int dummyStream = 0;
+    EXPECT_EQ(DeviceContext::GetStreamId(&dummyStream, true), 9);
+
+    // 查询返回非 0 错误码时返回 -1
+    GlobalMockObject::verify();
+    MOCKER(&func_injection::register_function::FunctionRegister::Get)
+        .stubs()
+        .will(returnValue(reinterpret_cast<void *>(&StreamQueryStub::QueryFail)));
+    EXPECT_EQ(DeviceContext::GetStreamId(nullptr, false), -1);
+    EXPECT_EQ(DeviceContext::GetStreamId(&dummyStream, true), -1);
+
+    // 符号缺失时返回 -1
+    GlobalMockObject::verify();
+    MOCKER(&func_injection::register_function::FunctionRegister::Get)
+        .stubs()
+        .will(returnValue(static_cast<void *>(nullptr)));
+    EXPECT_EQ(DeviceContext::GetStreamId(nullptr, false), -1);
+    EXPECT_EQ(DeviceContext::GetStreamId(&dummyStream, true), -1);
 }

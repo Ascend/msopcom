@@ -160,9 +160,8 @@ std::string ProfConfig::GetInstrTimelinePipe() const
     return Join(pipes.begin(), pipes.end(), ",");
 }
 
-std::string ProfConfig::GetOutputPathFromRemote(const std::string &kernelName, int32_t deviceId)
-{
-    if (kernelName.empty()) {
+std::string ProfConfig::GetOutputPathFromRemote(const std::string &kernelName, int32_t deviceId, int32_t streamId) {
+    if (deviceId < 0 || kernelName.empty() || kernelName.find('\0') != std::string::npos) {
         return "";
     }
     ProfDataPathConfig profDataPathConfig{};
@@ -174,6 +173,7 @@ std::string ProfConfig::GetOutputPathFromRemote(const std::string &kernelName, i
         return "";
     }
     profDataPathConfig.deviceId = static_cast<uint32_t>(deviceId);
+    profDataPathConfig.streamId = streamId;
     ProfPacketHead head{ProfPacketType::DATA_PATH, sizeof(profDataPathConfig)};
     std::string msg = Serialize(head, profDataPathConfig);
     std::lock_guard<std::mutex> lock(communtionMx_);
@@ -184,11 +184,11 @@ std::string ProfConfig::GetOutputPathFromRemote(const std::string &kernelName, i
     }
     std::string receivedMsg;
     uint32_t count = 0U;
-    while (receivedMsg.empty() || (receivedMsg.length() > 0 && receivedMsg[receivedMsg.length() - 1] != '\n')) {
+    while (receivedMsg.size() <= PATH_MAX_LENGTH && receivedMsg.find_first_of("\n\0", 0, 2) == std::string::npos) {
         count++;
         if (count > MAX_NUM_PACKET) {
             ERROR_LOG("GetOutputPathFromRemote failed. max packet num has been reached");
-            return "";
+            break;
         }
         int len = LocalProcess::GetInstance().Wait(msg, 1);
         if (len == 0) {
@@ -198,8 +198,12 @@ std::string ProfConfig::GetOutputPathFromRemote(const std::string &kernelName, i
         }
         receivedMsg += msg;
     }
-    receivedMsg = receivedMsg.empty() ? "" : receivedMsg.substr(0, receivedMsg.length() - 1);
-    return receivedMsg;
+    if (!receivedMsg.empty() && receivedMsg.size() <= PATH_MAX_LENGTH && receivedMsg.back() == '\n' &&
+        receivedMsg.find_first_of("\n\0", 0, 2) == receivedMsg.size() - 1) {
+        receivedMsg.pop_back();
+        return receivedMsg;
+    }
+    return "";
 }
 
 void ProfConfig::InitProfConfig()

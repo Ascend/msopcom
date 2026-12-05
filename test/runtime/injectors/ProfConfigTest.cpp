@@ -190,3 +190,55 @@ TEST(ProfConfigTest, test_get_instr_timeline_pipe_expect_lower)
     strcpy(ProfConfig::Instance().profConfig_.instrTimelinePipe, "CUBE|fixp|Vector");
     EXPECT_EQ(ProfConfig::Instance().GetInstrTimelinePipe(), "cube,fixp,vector");
 }
+
+TEST(ProfConfigTest, get_output_path_recovers_after_timeout_and_send_failure) {
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    auto &config = ProfConfig::Instance();
+
+    // 1. Wait 超时返回空，后续请求可恢复成功
+    const size_t reqSize = sizeof(ProfPacketHead) + sizeof(ProfDataPathConfig);
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(static_cast<ssize_t>(reqSize)));
+    MOCKER(&LocalProcess::Wait).stubs().will(returnValue(0));
+    EXPECT_EQ(config.GetOutputPathFromRemote("KernelA", 0, 1), "");
+
+    GlobalMockObject::verify();
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(static_cast<ssize_t>(reqSize)));
+    std::string reply = "/tmp/device0/stream1/KernelA/0/dump\n";
+    MOCKER(&LocalProcess::Wait).stubs().with(outBound(reply), any()).will(returnValue(static_cast<int>(reply.size())));
+    EXPECT_EQ(config.GetOutputPathFromRemote("KernelA", 0, 1), "/tmp/device0/stream1/KernelA/0/dump");
+
+    // 2. Notify 偶发发送失败仅跳过本次，不影响后续请求继续重试并成功
+    GlobalMockObject::verify();
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    MOCKER(&LocalProcess::Notify).expects(once()).will(returnValue(static_cast<ssize_t>(-1)));
+    EXPECT_EQ(config.GetOutputPathFromRemote("KernelB", 0, 2), "");
+
+    GlobalMockObject::verify();
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(static_cast<ssize_t>(reqSize)));
+    std::string replyC = "/tmp/device0/stream2/KernelC/0/dump\n";
+    MOCKER(&LocalProcess::Wait)
+        .stubs()
+        .with(outBound(replyC), any())
+        .will(returnValue(static_cast<int>(replyC.size())));
+    EXPECT_EQ(config.GetOutputPathFromRemote("KernelC", 0, 2), "/tmp/device0/stream2/KernelC/0/dump");
+
+    // 3. 连接处理与流号无关：无效流号(-1)下的短写与有效流号表现一致，均只跳过本次请求，
+    //    同一条连接上的后续请求仍可正常取到路径
+    GlobalMockObject::verify();
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    MOCKER(&LocalProcess::Notify).expects(once()).will(returnValue(static_cast<ssize_t>(-1)));
+    EXPECT_EQ(config.GetOutputPathFromRemote("KernelD", 0, -1), "");
+
+    GlobalMockObject::verify();
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(static_cast<ssize_t>(reqSize)));
+    std::string replyE = "/tmp/device0/KernelE/0/dump\n";
+    MOCKER(&LocalProcess::Wait)
+        .stubs()
+        .with(outBound(replyE), any())
+        .will(returnValue(static_cast<int>(replyE.size())));
+    EXPECT_EQ(config.GetOutputPathFromRemote("KernelE", 0, -1), "/tmp/device0/KernelE/0/dump");
+    GlobalMockObject::verify();
+}

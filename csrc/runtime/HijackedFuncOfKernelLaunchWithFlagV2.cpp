@@ -88,7 +88,8 @@ void HijackedFuncOfKernelLaunchWithFlagV2::InitParam(const void *stubFunc, uint3
     }
     DBITaskConfig::Instance().argsSize_ = 0;  // avoid multi kernelLaunch,reset invalid argSize=0
     if (IsOpProf()) {
-        this->profObj_ = MakeShared<ProfDataCollect>();
+        this->profObj_ =
+            MakeShared<ProfDataCollect>(stm, event.stubFunc == stubFunc ? event.kernelName : std::string{});
     }
     rtDevBinary_t binary;
     bool binaryGetSuccess = KernelContext::Instance().GetDevBinary(KernelContext::KernelHandlePtr{event.hdl}, binary);

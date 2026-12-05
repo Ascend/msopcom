@@ -18,11 +18,13 @@
 
 #include <unordered_map>
 #include "acl_rt_impl/AscendclImplOrigin.h"
+#include "acl_rt_impl/AclRuntimeConfig.h"
 #include "utils/InjectLogger.h"
 #include "core/FuncSelector.h"
 #include "core/PlatformConfig.h"
 #include "ProfConfig.h"
 #include "ThreadContext.h"
+#include "runtime/RuntimeConfig.h"
 
 using namespace std;
 
@@ -119,6 +121,14 @@ void DeviceContext::SetDeviceId(int32_t devId)
 int32_t DeviceContext::GetDeviceId() const
 {
     return devId_;
+}
+
+int32_t DeviceContext::GetStreamId(aclrtStream stream, bool acl) {
+    using Query = int32_t (*)(void *, int32_t *);
+    auto query = reinterpret_cast<Query>(
+        GET_FUNCTION(acl ? AclRuntimeLibName() : RuntimeLibName(), acl ? "aclrtStreamGetIdImpl" : "rtGetStreamId"));
+    int32_t id = -1;
+    return query && query(stream, &id) == 0 ? id : -1;
 }
 
 int32_t DeviceContext::GetRunningDeviceId()

@@ -40,6 +40,9 @@ constexpr int AICPU_MODULE_ID = 7;     // aicpu通道module
 constexpr int MAX_HANDLE = 10000;      // 初始化aicpuHandleCallMap_使用
 constexpr uint16_t MSPROF_REPORT_AIC_LEVEL = 3000;
 constexpr uint32_t MSPROF_REPORT_AIC_TIMESTAMP_TYPE = 0;
+constexpr uint16_t MSPROF_REPORT_RUNTIME_LEVEL = 5000;
+constexpr uint32_t MSPROF_REPORT_RUNTIME_STREAM_EXPAND_TYPE = 804;
+#define MSPROF_COMPACT_INFO_DATA_LENGTH (40)
 
 #define PATH_LEN_MAX 1023
 #define PARAM_LEN_MAX 4095
@@ -70,6 +73,29 @@ struct MsprofAicTimeStampInfo {
     uint32_t descId;   // dot Id for description
     uint64_t curPc;   // currrent pc for source line
 }; // size 24
+
+struct MsprofStreamExpandSpecInfo {
+    uint8_t expandStatus;
+    uint8_t reserve1;
+    uint16_t reserve2;
+};
+
+struct MsprofCompactInfo { // for MsprofReportCompactInfo buffer data
+#ifdef __cplusplus
+    uint16_t magicNumber = MSPROF_REPORT_DATA_MAGIC_NUM;
+#else
+    uint16_t magicNumber;
+#endif
+    uint16_t level;
+    uint32_t type;
+    uint32_t threadId;
+    uint32_t dataLen;
+    uint64_t timeStamp;
+    union {
+        uint8_t info[MSPROF_COMPACT_INFO_DATA_LENGTH];
+        struct MsprofStreamExpandSpecInfo streamExpandInfo;
+    } data;
+};
 
 #define MSPROF_ADDTIONAL_INFO_DATA_LENGTH (232)
 struct MsprofAdditionalInfo {  // for MsprofReportAdditionalInfo buffer data

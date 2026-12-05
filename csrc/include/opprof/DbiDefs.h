@@ -254,6 +254,7 @@ struct DBIDataHeader {
     uint64_t overflow;   // 缓冲区不足而未记录的数据条目数
     uint16_t blockId;
     uint8_t endFlag;    // 该path下所有block的数据都发送完成
+    uint64_t sampleId; // 进程内唯一的样本号，用于 Host 侧按 (clientId, sampleId) 隔离异步解析
 };
 #pragma pack()
 #endif // __DBI_DEFS_H__

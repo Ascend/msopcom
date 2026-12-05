@@ -91,7 +91,8 @@ void HijackedFuncOfKernelLaunchWithHandleV2::InitParam(void *hdl, const uint64_t
             event.kernelName};
     }
     if (IsOpProf()) {
-        this->profObj_ = MakeShared<ProfDataCollect>();
+        this->profObj_ = MakeShared<ProfDataCollect>(stm,
+            event.hdl == hdl && event.hasTilingKey && event.tilingKey == tilingKey ? event.kernelName : std::string{});
     }
     DBITaskConfig::Instance().argsSize_ = 0;  // avoid multi kernelLaunch,reset invalid argSize=0
     rtDevBinary_t binary;

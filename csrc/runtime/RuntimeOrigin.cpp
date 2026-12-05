@@ -40,6 +40,7 @@ void RuntimeOriginCtor()
     REGISTER_FUNCTION(soName, rtKernelLaunchWithFlagV2);
     REGISTER_FUNCTION(soName, rtProfSetProSwitch);
     REGISTER_FUNCTION(soName, rtStreamSynchronize);
+    REGISTER_FUNCTION(soName, rtGetStreamId);
     REGISTER_FUNCTION(soName, rtCtxGetCurrentDefaultStream);
     REGISTER_FUNCTION(soName, rtKernelGetAddrAndPrefCnt);
     REGISTER_FUNCTION(soName, rtGetSocVersion);

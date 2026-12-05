@@ -69,6 +69,7 @@ aclError aclmdlRICaptureEndImplOrigin(aclrtStream stream, aclmdlRI *modelRI);
 aclError aclmdlRIDestroyImplOrigin(aclmdlRI modelRI);
 aclError aclmdlRIExecuteAsyncImplOrigin(aclmdlRI modelRI, aclrtStream stream);
 aclError aclrtGetFunctionAddrImplOrigin(aclrtFuncHandle funcHandle, void **aicAddr, void **aivAddr);
+aclError aclrtSynchronizeDeviceWithTimeoutImplOrigin(int32_t timeout);
 aclError aclrtSynchronizeStreamWithTimeoutImplOrigin(aclrtStream stream, int32_t timeout);
 aclError aclrtStreamAbortImplOrigin(aclrtStream stream);
 aclError aclrtSynchronizeStreamImplOrigin(aclrtStream stream);

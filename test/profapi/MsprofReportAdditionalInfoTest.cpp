@@ -88,3 +88,33 @@ TEST(MsprofReportAdditionalInfoCallbackImpl, not_opprof_do_not_write_bin)
     ASSERT_FALSE(IsPathExists("./output/mc2_aic_timestamp.bin"));
     GlobalMockObject::verify();
 }
+
+TEST(MsprofCompactInfoReportCallbackImpl, captures_runtime_stream_expand_status) {
+    auto *registry = RegisterMsopprofProfileCallback::Instance();
+    registry->ResetStreamExpandStatus();
+
+    // 空指针、长度不足和非 stream_expand 类型均忽略
+    MsprofCompactInfoReportCallbackImpl(0, nullptr, sizeof(MsprofCompactInfo));
+    MsprofCompactInfo other{};
+    other.level = MSPROF_REPORT_RUNTIME_LEVEL;
+    other.type = MSPROF_REPORT_RUNTIME_STREAM_EXPAND_TYPE + 1;
+    other.data.streamExpandInfo.expandStatus = 1;
+    MsprofCompactInfoReportCallbackImpl(0, &other, sizeof(other));
+    EXPECT_EQ(registry->GetStreamExpandStatus(), -1);
+
+    MsprofCompactInfo expandInfo{};
+    expandInfo.level = MSPROF_REPORT_RUNTIME_LEVEL;
+    expandInfo.type = MSPROF_REPORT_RUNTIME_STREAM_EXPAND_TYPE;
+    expandInfo.dataLen = sizeof(MsprofStreamExpandSpecInfo);
+    expandInfo.data.streamExpandInfo.expandStatus = 1;
+    MsprofCompactInfoReportCallbackImpl(0, &expandInfo, sizeof(expandInfo) - 1);
+    EXPECT_EQ(registry->GetStreamExpandStatus(), -1);
+
+    MsprofCompactInfoReportCallbackImpl(0, &expandInfo, sizeof(expandInfo));
+    EXPECT_EQ(registry->GetStreamExpandStatus(), 1);
+
+    expandInfo.data.streamExpandInfo.expandStatus = 0;
+    MsprofCompactInfoReportCallbackImpl(0, &expandInfo, sizeof(expandInfo));
+    EXPECT_EQ(registry->GetStreamExpandStatus(), 0);
+    registry->ResetStreamExpandStatus();
+}

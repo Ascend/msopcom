@@ -65,8 +65,10 @@ void AscendclImplOriginCtor()
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtLaunchKernelImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtLaunchKernelV2Impl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtGetFunctionAddrImpl);
+    REGISTER_FUNCTION(AclRuntimeLibName(), aclrtSynchronizeDeviceWithTimeoutImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtSynchronizeStreamWithTimeoutImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtSynchronizeStreamImpl);
+    REGISTER_FUNCTION(AclRuntimeLibName(), aclrtStreamGetIdImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtStreamAbortImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtMemcpyAsyncImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtMallocHostImpl);
@@ -302,6 +304,10 @@ aclError aclmdlRIDestroyImplOrigin(aclmdlRI modelRI)
 aclError aclmdlRIExecuteAsyncImplOrigin(aclmdlRI modelRI, aclrtStream stream)
 {
     LOAD_FUNCTION_BODY(AclRuntimeLibName(), aclmdlRIExecuteAsyncImpl, modelRI, stream);
+}
+
+aclError aclrtSynchronizeDeviceWithTimeoutImplOrigin(int32_t timeout) {
+    LOAD_FUNCTION_BODY(AclRuntimeLibName(), aclrtSynchronizeDeviceWithTimeoutImpl, timeout);
 }
 
 aclError aclrtSynchronizeStreamWithTimeoutImplOrigin(aclrtStream stream, int32_t timeout)

@@ -20,6 +20,7 @@
 #include "runtime/HijackedFunc.h"
 #include "runtime/inject_helpers/MsTx.h"
 #include "runtime/inject_helpers/ProfConfig.h"
+#include "runtime/inject_helpers/ProfDataCollect.h"
 #include "runtime/RuntimeOrigin.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/inject_helpers/BBCountDumper.h"
@@ -170,6 +171,15 @@ void RegisterAscendHal()
     REGISTER_FUNCTION(soName, halGetSocVersion);
 }
 
+template <typename Hook, typename... Args> aclError CallOpprofKernelLaunchHook(const char *name, Args... args) {
+    if (func_injection::IsInjectionShuttingDown()) {
+        Hook hook;
+        return hook.OriginCall(args...);
+    }
+    auto deviceLock = ProfDataCollect::AcquireDeviceLock();
+    return func_injection::CallKernelLaunchHook<Hook>(name, args...);
+}
+
 void __attribute__ ((constructor)) HijackedCtor()
 {
     FuncSelector::Instance().Set(ToolType::PROF);
@@ -284,6 +294,7 @@ rtError_t rtKernelLaunch(const void *stubFunc, uint32_t blockDim, void *args,
                          uint32_t argsSize, rtSmDesc_t *smDesc, rtStream_t stm)
 {
     PRINT_ENTER_INSTRUMENTOR;
+    auto deviceLock = ProfDataCollect::AcquireDeviceLock();
     HijackedFuncOfKernelLaunch instance;
     return instance.Call(stubFunc, blockDim, args, argsSize, smDesc, stm);
 }
@@ -293,6 +304,7 @@ rtError_t rtKernelLaunchWithHandle(void *hdl, const uint64_t tilingKey, uint32_t
 {
     PRINT_ENTER_INSTRUMENTOR;
     (void)kernelInfo;
+    auto deviceLock = ProfDataCollect::AcquireDeviceLock();
     HijackedFuncOfKernelLaunchWithHandleV2 instance;
     return instance.Call(hdl, tilingKey, blockDim, argsInfo, smDesc, stm, nullptr);
 }
@@ -301,6 +313,7 @@ rtError_t rtKernelLaunchWithHandleV2(void *hdl, const uint64_t tilingKey, uint32
                                      rtSmDesc_t *smDesc, rtStream_t stm, const rtTaskCfgInfo_t *cfgInfo)
 {
     PRINT_ENTER_INSTRUMENTOR;
+    auto deviceLock = ProfDataCollect::AcquireDeviceLock();
     HijackedFuncOfKernelLaunchWithHandleV2 instance;
     return instance.Call(hdl, tilingKey, blockDim, argsInfo, smDesc, stm, cfgInfo);
 }
@@ -317,6 +330,7 @@ rtError_t rtKernelLaunchWithFlagV2(const void *stubFunc, uint32_t blockDim, rtAr
                                    rtSmDesc_t *smDesc, rtStream_t stm, uint32_t flags, const rtTaskCfgInfo_t *cfgInfo)
 {
     PRINT_ENTER_INSTRUMENTOR;
+    auto deviceLock = ProfDataCollect::AcquireDeviceLock();
     HijackedFuncOfKernelLaunchWithFlagV2 instance;
     return instance.Call(stubFunc, blockDim, argsInfo, smDesc, stm, flags, cfgInfo);
 }
@@ -634,8 +648,7 @@ aclError aclrtKernelArgsParaUpdateImpl(aclrtArgsHandle argsHandle, aclrtParamHan
 
 aclError aclrtKernelArgsFinalizeImpl(aclrtArgsHandle argsHandle)
 {
-    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsFinalizeImpl>(
-        __func__, argsHandle);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsFinalizeImpl>(__func__, argsHandle);
 }
 
 aclError aclrtKernelArgsAppendPlaceHolderImpl(aclrtArgsHandle argsHandle, aclrtParamHandle *paramHandle)
@@ -653,8 +666,7 @@ aclError aclrtKernelArgsGetPlaceHolderBufferImpl(aclrtArgsHandle argsHandle, acl
 
 aclError aclrtKernelArgsInitImpl(aclrtFuncHandle funcHandle, aclrtArgsHandle *argsHandle)
 {
-    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsInitImpl>(
-        __func__, funcHandle, argsHandle);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsInitImpl>(__func__, funcHandle, argsHandle);
 }
 
 aclError aclrtKernelArgsInitByUserMemImpl(aclrtFuncHandle funcHandle, aclrtArgsHandle argsHandle,
@@ -681,21 +693,21 @@ aclError aclrtMallocForTaskSchedulerImpl(
 aclError aclrtLaunchKernelWithConfigImpl(aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
                                          aclrtLaunchKernelCfg *cfg, aclrtArgsHandle argsHandle, void *reserve)
 {
-    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithConfigImpl>(
+    return CallOpprofKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithConfigImpl>(
         __func__, funcHandle, blockDim, stream, cfg, argsHandle, reserve);
 }
 
 aclError aclrtLaunchKernelImpl(aclrtFuncHandle funcHandle, uint32_t blockDim, const void *argsData,
                                size_t argsSize, aclrtStream stream)
 {
-    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelImpl>(
+    return CallOpprofKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelImpl>(
         __func__, funcHandle, blockDim, argsData, argsSize, stream);
 }
 
 aclError aclrtLaunchKernelV2Impl(aclrtFuncHandle funcHandle, uint32_t numBlocks, const void *argsData,
                                   size_t argsSize, aclrtLaunchKernelCfg *cfg, aclrtStream stream)
 {
-    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelV2Impl>(
+    return CallOpprofKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelV2Impl>(
         __func__, funcHandle, numBlocks, argsData, argsSize, cfg, stream);
 }
 
@@ -704,7 +716,7 @@ aclError aclrtLaunchKernelWithHostArgsImpl(aclrtFuncHandle funcHandle, uint32_t 
     aclrtPlaceHolderInfo *placeHolderArray, size_t placeHolderNum)
 
 {
-    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl>(
+    return CallOpprofKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl>(
         __func__, funcHandle, blockDim, stream, cfg, hostArgs, argsSize, placeHolderArray, placeHolderNum);
 }
 
@@ -731,20 +743,20 @@ aclError aclrtLaunchSIMTKernelWithHostArgsImpl(void *func, dim3 gridDim, dim3 bl
     size_t dynUbufSize, aclrtStream stream, aclrtLaunchKernelCfg *cfg, void *hostArgs,
     size_t argsSize, aclrtPlaceHolderInfo *placeHolderArray, size_t placeHolderNum)
 {
-    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl>(__func__, func,
-        gridDim, blockDim, dynUbufSize, stream, cfg, hostArgs, argsSize, placeHolderArray, placeHolderNum);
+    return CallOpprofKernelLaunchHook<HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl>(__func__, func, gridDim,
+        blockDim, dynUbufSize, stream, cfg, hostArgs, argsSize, placeHolderArray, placeHolderNum);
 }
 
 aclError aclrtLaunchSIMTKernelWithArgsArrayImpl(void *func, dim3 gridDim, dim3 blockDim,
     size_t dynUbufSize, aclrtStream stream, aclrtLaunchKernelCfg *cfg, void **args)
 {
-    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchSIMTKernelWithArgsArrayImpl>(
+    return CallOpprofKernelLaunchHook<HijackedFuncOfAclrtLaunchSIMTKernelWithArgsArrayImpl>(
         __func__, func, gridDim, blockDim, dynUbufSize, stream, cfg, args);
 }
 
 aclError aclrtLaunchKernelWithArgsArrayImpl(
     void *func, uint32_t numBlocks, aclrtStream stream, aclrtLaunchKernelCfg *cfg, void **args) {
-    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithArgsArrayImpl>(
+    return CallOpprofKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithArgsArrayImpl>(
         __func__, func, numBlocks, stream, cfg, args);
 }
 

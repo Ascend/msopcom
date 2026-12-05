@@ -50,6 +50,7 @@ public:
     int32_t GetVisibleDeviceId() const { return visibleDevId_; }
 
     static int32_t GetRunningDeviceId();
+    static int32_t GetStreamId(aclrtStream stream, bool acl);
 
     // 普通reset成功可能仅减少引用，默认Context仍活跃时不能撤销设备内存记录
     static bool IsPrimaryContextReleased(int32_t deviceId);

@@ -226,6 +226,8 @@ aclError aclmdlRICaptureEndImpl(aclrtStream stream, aclmdlRI *modelRI)
     return ACL_SUCCESS;
 }
 
+aclError aclrtSynchronizeDeviceWithTimeoutImpl(int32_t timeout) { return ACL_SUCCESS; }
+
 aclError aclrtSynchronizeStreamImpl(aclrtStream stream)
 {
     return ACL_SUCCESS;

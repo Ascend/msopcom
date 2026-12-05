@@ -80,7 +80,8 @@ void HijackedFuncOfKernelLaunch::InitParam(const void *stubFunc, uint32_t blockD
         recordParams_ = {argsSize, argsSize, 0, devId_, launchId_, event.kernelName};
     }
     if (IsOpProf()) {
-        this->profObj_ = MakeShared<ProfDataCollect>();
+        this->profObj_ =
+            MakeShared<ProfDataCollect>(stm, event.stubFunc == stubFunc ? event.kernelName : std::string{});
     }
     auto alignSize = GetAlignSize(argsSize);
     DBITaskConfig::Instance().argsSize_ = alignSize;  // other rtKernel Launch type calculate by bisheng-tune.

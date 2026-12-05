@@ -223,6 +223,7 @@ aclError aclrtStreamWaitEvent(aclrtStream stream, aclrtEvent event);
 aclError aclrtRecordEvent(aclrtEvent event, aclrtStream stream);
 aclError aclrtResetEvent(aclrtEvent event, aclrtStream stream);
 aclError aclrtDestroyEvent(aclrtEvent event);
+aclError aclrtSynchronizeDeviceWithTimeoutImpl(int32_t timeout);
 aclError aclrtSynchronizeStreamWithTimeoutImpl(aclrtStream stream, int32_t timeout);
 aclError aclrtSynchronizeStreamImpl(aclrtStream stream);
 aclError aclrtStreamAbortImpl(aclrtStream stream);

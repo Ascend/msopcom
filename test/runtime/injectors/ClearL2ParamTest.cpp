@@ -259,6 +259,7 @@ protected:
         // 默认在输入恢复处停止；完整重放用例会显式打开恢复及 PMU 驱动桩。
         MOCKER(&MemoryContext::Restore).stubs().will(invoke(RestoreReplayMemory));
         MOCKER(profSetProfCommandOrigin).stubs().will(returnValue(ACL_SUCCESS));
+        MOCKER(aclrtSynchronizeDeviceWithTimeoutImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
         MOCKER(aclrtSynchronizeStreamImplOrigin).stubs().will(invoke(ObserveSynchronize));
         MOCKER(aclrtCmoAsyncImplOrigin).stubs().will(invoke(ObservePrefetch));
         MOCKER(aclrtMallocImplOrigin).stubs().will(invoke(AllocateDeviceBuffer));

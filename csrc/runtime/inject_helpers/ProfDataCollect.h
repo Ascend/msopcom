@@ -19,6 +19,7 @@
 #define __PROF_DATA_COLLECT_H__
 
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <functional>
 #include "runtime.h"
@@ -46,6 +47,8 @@ class DataCollect;
 class ProfDataCollect {
 public:
     explicit ProfDataCollect(const LaunchContextSP &ctx = nullptr, bool isInitOutput = true);
+    ProfDataCollect(rtStream_t legacyStream, const std::string &legacyKernelName);
+    static std::unique_lock<std::recursive_mutex> AcquireDeviceLock();
     static bool SaveObject(const void *hdl);
     static bool SaveObject(const RegisterContextSP &ctx);
     void ProfInit(const void *hdl, const void *stubFunc = nullptr, bool type = true) const;
