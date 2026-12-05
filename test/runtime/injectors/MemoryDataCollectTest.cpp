@@ -14,6 +14,8 @@
  * See the Mulan PSL v2 for more details.
  * ------------------------------------------------------------------------- */
 
+#include <array>
+#include <cstring>
 #include <elf.h>
 #include <memory>
 #include <random>
@@ -36,6 +38,7 @@
 #include "runtime/inject_helpers/MsTx.h"
 #define private public
 #include "runtime/inject_helpers/MemoryDataCollect.h"
+#include "runtime/inject_helpers/DeviceContext.h"
 #undef private
 #include "runtime/inject_helpers/ArgsManager.h"
 #include "runtime/inject_helpers/RegisterContext.h"
@@ -368,20 +371,108 @@ TEST(MemoryDataCollect, report_op_malloc_info_with_launch_args_tiling_expect_get
     MOCKER(ReportMalloc).stubs();
     MOCKER(ReportMemset).stubs();
 
-    // create regular tensor memInfo size with tiling
     OpMemInfo opMemInfo = CreateOpMemInfoFunc();
-    // create tensor addr
+    std::array<uint64_t, 3 + SIZE2 / sizeof(uint64_t)> args{ADDR0, ADDR1, ADDR2};
+    // Put the tiling placeholder before the tensor placeholder to verify selection by slot offset.
+    aclrtPlaceHolderInfo placeholders[] = {{2 * sizeof(uint64_t), 3 * sizeof(uint64_t)}, {}};
     AclrtLaunchArgsInfo launchArgs{};
-    std::string args = Serialize(ADDR0, ADDR1, ADDR2, ADDR0, ADDR0, ADDR0, ADDR0);
-    launchArgs.hostArgs = const_cast<char *>(args.data());
-    launchArgs.argsSize = args.size() + SIZE2;
+    launchArgs.hostArgs = args.data();
+    launchArgs.argsSize = sizeof(args);
+    launchArgs.placeHolderArray = placeholders;
     launchArgs.placeHolderNum = 2;
-    launchArgs.placeHolderArray = reinterpret_cast<aclrtPlaceHolderInfo *>(const_cast<char *>(args.data()) + 24);
 
     ReportOpMallocInfo(launchArgs, opMemInfo);
     GlobalMockObject::verify();
 
     ASSERT_EQ(opMemInfo.uniqueAddrInfos.size(), 3UL);
+    EXPECT_EQ(opMemInfo.uniqueAddrInfos.front().addr, ADDR2);
+    EXPECT_EQ(opMemInfo.uniqueAddrInfos.front().length, 64UL);
+}
+
+TEST(MemoryDataCollect, report_op_malloc_info_reads_tiling_at_declared_byte_offset)
+{
+    MOCKER(ReportMalloc).stubs();
+    MOCKER(ReportMemset).stubs();
+    MOCKER_CPP(&DeviceContext::NeedOverflowStatus).stubs().will(returnValue(false));
+
+    constexpr uint32_t byteOffset = 1;
+    uint8_t args[byteOffset + sizeof(uint64_t) + 32]{};
+    const uint64_t address = ADDR2;
+    std::memcpy(args + byteOffset, &address, sizeof(address));
+    aclrtPlaceHolderInfo placeholder{byteOffset, byteOffset + sizeof(uint64_t)};
+    AclrtLaunchArgsInfo launchArgs{};
+    launchArgs.hostArgs = args;
+    launchArgs.tilingAddrOffset = byteOffset;
+    for (bool withPlaceholder : {true, false}) {
+        launchArgs.argsSize = withPlaceholder ? sizeof(args) : placeholder.dataOffset;
+        launchArgs.placeHolderArray = withPlaceholder ? &placeholder : nullptr;
+        launchArgs.placeHolderNum = withPlaceholder ? 1 : 0;
+        OpMemInfo opMemInfo;
+        opMemInfo.tilingDataSize = withPlaceholder ? 0 : 32;
+        ReportOpMallocInfo(launchArgs, opMemInfo);
+        ASSERT_EQ(opMemInfo.uniqueAddrInfos.size(), 1UL);
+        EXPECT_EQ(opMemInfo.uniqueAddrInfos.front().addr, address);
+        EXPECT_EQ(opMemInfo.uniqueAddrInfos.front().length, 32UL);
+    }
+    GlobalMockObject::verify();
+}
+
+TEST(MemoryDataCollect, report_op_malloc_info_skips_empty_placeholder_ranges)
+{
+    MOCKER(ReportMalloc).expects(exactly(4));
+    MOCKER(ReportMemset).expects(exactly(4));
+    MOCKER_CPP(&DeviceContext::NeedOverflowStatus).stubs().will(returnValue(false));
+
+    uint64_t args[]{ADDR0, ADDR1, 0, 0};
+    aclrtPlaceHolderInfo placeholder{2 * sizeof(uint64_t), 3 * sizeof(uint64_t)};
+    AclrtLaunchArgsInfo launchArgs{};
+    launchArgs.hostArgs = args;
+    launchArgs.argsSize = sizeof(args);
+    launchArgs.placeHolderArray = &placeholder;
+    launchArgs.placeHolderNum = 1;
+    auto opMemInfo = CreateOpMemInfoFunc();
+    ReportOpMallocInfo(launchArgs, opMemInfo);
+    EXPECT_EQ(opMemInfo.uniqueAddrInfos.size(), 2UL);
+
+    args[2] = ADDR2;
+    placeholder.dataOffset = sizeof(args);
+    opMemInfo = CreateOpMemInfoFunc();
+    ReportOpMallocInfo(launchArgs, opMemInfo);
+    EXPECT_EQ(opMemInfo.uniqueAddrInfos.size(), 2UL);
+    GlobalMockObject::verify();
+}
+
+TEST(MemoryDataCollect, report_op_malloc_info_skips_invalid_tiling_without_losing_tensors)
+{
+    MOCKER(ReportMalloc).stubs();
+    MOCKER(ReportMemset).stubs();
+    MOCKER_CPP(&DeviceContext::NeedOverflowStatus).stubs().will(returnValue(true));
+
+    uint64_t args[]{ADDR0, ADDR1, ADDR2, 0};
+    constexpr uint32_t tilingSlot = 2 * sizeof(uint64_t);
+    constexpr uint32_t dataOffset = 3 * sizeof(uint64_t);
+    const aclrtPlaceHolderInfo invalidPlaceholders[] = {
+        {sizeof(args), dataOffset},
+        {sizeof(args) - 1, 2 * sizeof(uint64_t)},
+        {tilingSlot, sizeof(args) + 1},
+        {tilingSlot, sizeof(args)},
+    };
+    AclrtLaunchArgsInfo launchArgs{};
+    launchArgs.hostArgs = args;
+    launchArgs.argsSize = sizeof(args);
+    launchArgs.placeHolderNum = 1;
+    for (auto placeholder : invalidPlaceholders) {
+        launchArgs.placeHolderArray = &placeholder;
+        OpMemInfo opMemInfo = CreateOpMemInfoFunc();
+        ReportOpMallocInfo(launchArgs, opMemInfo);
+        EXPECT_EQ(opMemInfo.uniqueAddrInfos.size(), 2UL);
+    }
+
+    launchArgs.placeHolderArray = nullptr;
+    OpMemInfo opMemInfo = CreateOpMemInfoFunc();
+    ReportOpMallocInfo(launchArgs, opMemInfo);
+    EXPECT_EQ(opMemInfo.uniqueAddrInfos.size(), 2UL);
+    GlobalMockObject::verify();
 }
 
 TEST(MemoryDataCollect, report_op_malloc_info_with_tiling_expect_get_correct_mem_info)
