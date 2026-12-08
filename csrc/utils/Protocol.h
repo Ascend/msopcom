@@ -17,6 +17,7 @@
 #pragma once
 #include "runtime.h"
 
+#include <cstddef>
 #include <cstdint>
 
 #include "core/PlatformConfig.h"
@@ -387,6 +388,8 @@ static_assert(sizeof(SimtRecordBlockHead) % 64UL == 0UL, "SimtRecordBlockHead si
 constexpr int64_t C220_A2_A3_MAXCORE_NUM = 75;
 constexpr int64_t C310_A5_MAXCORE_NUM = 108;  // A5(950): cube[0,17] + vec[18,53] + cube[54,71] + vec[72,107]
 constexpr int64_t MAX_AICORE_NUM = C310_A5_MAXCORE_NUM;  // 当前全芯片架构最大核数
+/// 后续更改该结构体需保证 securityVal 位于结构体的第一个元素：
+/// MemInfoIsInvalid 会将结构体指针头部的 8 个字节与 RECORD_HEAD_SECURITY_VALUE 做相等判断。
 struct RecordGlobalHeadImpl {
     uint64_t securityVal = RECORD_HEAD_SECURITY_VALUE;
     CheckParmsInfo checkParms{};
@@ -402,11 +405,21 @@ using RecordGlobalHead = StructAlignBy<RecordGlobalHeadImpl, 64UL>;
 static_assert(sizeof(Register) % 64UL == 0UL, "Register size should aligned by 64 bytes");
 static_assert(sizeof(RecordGlobalHead) % 64UL == 0UL, "RecordGlobalHead size should aligned by 64 bytes");
 
-/// kernelType表示当前算子的类型，只记录在了0核的头部；blockType代表当前核记录的信息属于VEC还是CUBE
-/// 后续更改该结构体需保证securityVal位于结构体的第一个元素
-/// MemInfoIsInvalid函数将该结构体指针头部的8个字节数据和RECORD_HEAD_SECURITY_VALUE做了相等判断
-/// 为了保证版本向后兼容，需要通过reserve数组将RecordBlockHead控制在128B，否则会出现record解析错误，
-/// 因此在更新完此数据结构时，同时更新reserve字段
+struct SimtBlockRecordState {
+    uint64_t simtSyncThreadCount{};
+    uint64_t simtEndThreadCount{};
+    uint64_t simtEndLastThread{};
+    uint64_t simtEntryUseSize{};
+    uint32_t simtEndCount{};
+    uint8_t hasSimtState{};
+    uint8_t reserved[3]{};
+};
+
+/// kernelType 表示当前算子的类型，只记录在 0 核的头部；blockType 代表当前核记录的信息属于 VEC 还是 CUBE。
+/// 为保证版本向后兼容，RecordBlockHead 通过尾部填充固定为 3 条 Cache Line（192 B），
+/// 否则会出现 record 解析错误；修改该结构体时需同步更新尾部填充与对应的 static_assert。
+/// 尾部 40 B 现由 SIMT 专用的 SimtBlockRecordState 占用，仅 SIMT 写入，Host 回拷后归并回 BlockInfo。
+/// 除尾部外，其余字段偏移与设备端 recorder 保持一致。
 struct RecordBlockHeadImpl {
     uint64_t recordCount{};                 // 记录数量
     uint64_t recordWriteCount{};            // 已经写入的记录数量
@@ -429,10 +442,26 @@ struct RecordBlockHeadImpl {
 #else
     PeerMemoryInfo *peerMemoryInfoPtr{nullptr};
 #endif
+    SimtBlockRecordState simtState{};
 };
 
 using RecordBlockHead = StructAlignBy<RecordBlockHeadImpl, 64UL>;
-static_assert(sizeof(RecordBlockHead) % 64UL == 0UL, "RecordBlockHead size should aligned by 64 bytes");
+static_assert(sizeof(RecordBlockHead) == 3 * CACHE_LINE_SIZE, "RecordBlockHead must retain its wire size");
+static_assert(offsetof(RecordBlockHeadImpl, simtState) >= 2 * CACHE_LINE_SIZE,
+    "SIMT state must not share the Scalar record metadata cache lines");
+static_assert(sizeof(SimtBlockRecordState) == 3 * CACHE_LINE_SIZE - offsetof(RecordBlockHeadImpl, simtState),
+    "SIMT state should fill the tail of RecordBlockHead");
+
+inline void MergeSimtBlockRecordState(RecordBlockHead &head)
+{
+    const auto &simtState = head.simtState;
+    if (simtState.hasSimtState != 1U) {
+        return;
+    }
+    // Keep the original fields so existing host parsers need no change.
+    head.blockInfo.simtEntryUseSize = simtState.simtEntryUseSize;
+    head.blockInfo.simtEndCount = simtState.simtEndCount;
+}
 
 /**
  * shadow memory动态分配空间管理

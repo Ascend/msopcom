@@ -691,6 +691,7 @@ bool SanitizerLaunchFinalize::BlockHeadD2H(size_t blockIdx) {
         return false;
     }
     blockHead_ = reinterpret_cast<RecordBlockHead *>(memInfoHost_);
+    MergeSimtBlockRecordState(*blockHead_);
     DEBUG_LOG("get recordHead from subBlock %lu, offset:%lu, writeOffset:%lu recordCount:%lu, recordWriteCount:%lu",
         blockIdx, blockHead_->offset, blockHead_->writeOffset, blockHead_->recordCount, blockHead_->recordWriteCount);
     UpdateOffsetStatus(sizeof(RecordBlockHead), globalHead_->offsetInfo.blockHeadSize - sizeof(RecordBlockHead));
