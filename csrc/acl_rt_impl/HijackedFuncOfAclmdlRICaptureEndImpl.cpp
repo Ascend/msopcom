@@ -24,6 +24,5 @@ HijackedFuncOfAclmdlRICaptureEndImpl::HijackedFuncOfAclmdlRICaptureEndImpl()
 
 void HijackedFuncOfAclmdlRICaptureEndImpl::Pre(aclrtStream stream, aclmdlRI *modeRI)
 {
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(stream);
-    streamInfo.binded = false;
+    LaunchManager::SetStreamBinded(stream, false);
 }

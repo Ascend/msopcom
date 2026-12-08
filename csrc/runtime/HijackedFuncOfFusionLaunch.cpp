@@ -108,7 +108,7 @@ rtError_t HijackedFuncOfFusionLaunch::Call(void *fusionInfo, rtStream_t stm, rtF
     // 不支持适配或准备失败时，先清理已建立的临时状态，再用调用者的原始参数转发并返回原始结果。
     auto forward = [&]() { return OriginCall(fusionInfo, stm, argsInfo); };
     // 仅支持检测和 A5；binded = true 表示stream绑定model或处于capture状态，不在检测插桩范围内，直接放行
-    if (!IsSanitizer() || !DeviceContext::Local().IsAscend950() || LaunchManager::GetOrCreateStreamInfo(stm).binded) {
+    if (!IsSanitizer() || !DeviceContext::Local().IsAscend950() || LaunchManager::GetStreamInfo(stm).binded) {
         return forward();
     }
     FusionLaunchArgs launch;

@@ -59,7 +59,10 @@ public:
     LaunchContextSP GetLastContext() const;
 
     // 由于类本身是非全局单例，全局资源的使用方法需要static修饰
-    static StreamInfo &GetOrCreateStreamInfo(aclrtStream stm) { return streamInfos_[stm]; }
+    // 流表为进程共享；快照和字段更新均在锁内完成，不向调用方暴露表项引用
+    static StreamInfo GetStreamInfo(aclrtStream stm);
+    static void SetStreamBinded(aclrtStream stm, bool binded);
+    static void SetStreamSubscribed(aclrtStream stm, bool subscribed);
 
     OpMemInfo &GetCurrentMemInfo() { return memInfo_; }
 
@@ -93,7 +96,10 @@ public:
     {
         std::lock_guard<std::mutex> lock(contextsMutex_);
         contexts_.clear();
-        streamInfos_.clear();
+        {
+            std::lock_guard<std::mutex> guard(streamInfosMutex_);
+            streamInfos_.clear();
+        }
         memInfo_.Clear();
         memInfoHistory_.clear();
         simtUbDynamicSize_ = 0;
@@ -106,6 +112,7 @@ private:
     std::vector<LaunchContextSP> contexts_;
     // 由于类本身是非全局单例，全局资源需要static修饰
     static std::unordered_map<aclrtStream, StreamInfo> streamInfos_;
+    static std::mutex streamInfosMutex_;
     // 这里的信息有部分依赖kernelName去解析meta段以及需要每张卡一个，所以放这里合适
     OpMemInfo memInfo_;
     std::vector<OpMemInfo> memInfoHistory_;

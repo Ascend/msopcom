@@ -24,6 +24,5 @@ TEST(AclmdlRICaptureBeginImpl, call_pre_function_expect_stream_record_sink)
     HijackedFuncOfAclmdlRICaptureBeginImpl instance;
     int stream{};
     instance.Pre(&stream, ACL_MODEL_RI_CAPTURE_MODE_GLOBAL);
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(&stream);
-    ASSERT_TRUE(streamInfo.binded);
+    ASSERT_TRUE(LaunchManager::GetStreamInfo(&stream).binded);
 }

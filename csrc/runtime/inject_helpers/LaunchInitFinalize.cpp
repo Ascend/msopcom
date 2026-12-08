@@ -15,6 +15,10 @@
  * ------------------------------------------------------------------------- */
 
 #include <iostream>
+#include <array>
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
 
 #include "DevMemManager.h"
 #include "DeviceContext.h"
@@ -321,7 +325,9 @@ inline bool InAclNewLaunchCallStack() {
 
 // 主要用于存放sanitizer_init和sanitizer_finalize需要共享的数据
 struct SanitizerLaunchGlobalData {
-    Register registers[MAX_AICORE_NUM]; // 保存寄存器状态，向下一个算子传递
+    // 每张卡只继承本卡上一次的寄存器快照；表锁保护快照复制，不覆盖下发和回传
+    std::mutex mutex;
+    std::unordered_map<int32_t, std::array<Register, MAX_AICORE_NUM>> registersByDevice;
 
     static SanitizerLaunchGlobalData &GetInstance() {
         static SanitizerLaunchGlobalData inst;
@@ -360,12 +366,12 @@ void SanitizerLaunchInit::InitKernelType() {
 
 bool SanitizerLaunchInit::AssignGlobalHead() {
     // 继承上一个算子的寄存器状态
-    aclError error = aclrtMemcpyImplOrigin(globalHead_.registers, sizeof(Register) * MAX_AICORE_NUM,
-        SanitizerLaunchGlobalData::GetInstance().registers, sizeof(Register) * MAX_AICORE_NUM,
-        ACL_MEMCPY_HOST_TO_HOST);
-    if (error != ACL_SUCCESS) {
-        ERROR_LOG("init memcpy registers error: %d", error);
-        return false;
+    const int32_t deviceId = ThreadContext::Instance().GetDeviceId();
+    {
+        auto &registers = SanitizerLaunchGlobalData::GetInstance();
+        std::lock_guard<std::mutex> guard(registers.mutex);
+        auto &deviceRegisters = registers.registersByDevice[deviceId];
+        std::memcpy(globalHead_.registers, deviceRegisters.data(), sizeof(Register) * MAX_AICORE_NUM);
     }
 
     // 检查是否需要双页表地址还原，如是则配置偏移地址
@@ -667,12 +673,12 @@ bool SanitizerLaunchFinalize::GlobalHeadD2H() {
 }
 
 bool SanitizerLaunchFinalize::RegistersD2H() const {
-    aclError error = aclrtMemcpyImplOrigin(SanitizerLaunchGlobalData::GetInstance().registers,
-        sizeof(Register) * MAX_AICORE_NUM, globalHead_->registers, sizeof(Register) * MAX_AICORE_NUM,
-        ACL_MEMCPY_HOST_TO_HOST);
-    if (error != ACL_SUCCESS) {
-        ERROR_LOG("finalize memcpy registers error: %d", error);
-        return false;
+    const int32_t deviceId = ThreadContext::Instance().GetDeviceId();
+    {
+        auto &registers = SanitizerLaunchGlobalData::GetInstance();
+        std::lock_guard<std::mutex> guard(registers.mutex);
+        auto &deviceRegisters = registers.registersByDevice[deviceId];
+        std::memcpy(deviceRegisters.data(), globalHead_->registers, sizeof(Register) * MAX_AICORE_NUM);
     }
     return true;
 }

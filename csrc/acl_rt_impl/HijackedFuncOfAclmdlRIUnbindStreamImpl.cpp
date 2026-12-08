@@ -24,6 +24,5 @@ HijackedFuncOfAclmdlRIUnbindStreamImpl::HijackedFuncOfAclmdlRIUnbindStreamImpl()
 
 void HijackedFuncOfAclmdlRIUnbindStreamImpl::Pre(aclmdlRI modelRI, aclrtStream stream)
 {
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(stream);
-    streamInfo.binded = false;
+    LaunchManager::SetStreamBinded(stream, false);
 }

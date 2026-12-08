@@ -15,7 +15,11 @@
  * ------------------------------------------------------------------------- */
 
 #include <gtest/gtest.h>
+#include <array>
 #include <cstdlib>
+#include <future>
+#include <mutex>
+#include <utility>
 #include "mockcpp/mockcpp.hpp"
 #define private public
 #define protected public
@@ -32,7 +36,10 @@
 #include "runtime/inject_helpers/SyncStreamWithInterrupt.h"
 #include "runtime/inject_helpers/RegisterContext.h"
 #include "core/FuncSelector.h"
+#include "core/DomainSocket.h"
 #include "runtime/inject_helpers/DBITask.h"
+#include "runtime/inject_helpers/ConfigManager.h"
+#include "runtime/inject_helpers/DevMemManager.h"
 using namespace std;
 
 namespace {
@@ -112,12 +119,22 @@ FuncContextSP RunDBITaskSpyStub(const LaunchContextSP &)
 
 class HijackedFuncOfAclrtLaunchKernelWithHostArgsTest : public ContextMockHelper {
 protected:
-    void MockSanitizerPreCommon(bool initOk = true)
+    void MockSanitizerPreCommon(bool initOk = true, bool mockFilter = true,
+        void (*summary)(LaunchContextSP) = nullptr)
     {
         MOCKER(&BindSigIntHandler).stubs();
-        MOCKER(&SkipSanitizer).stubs().will(returnValue(false));
-        MOCKER(&ReportKernelSummary, void(*)(LaunchContextSP)).stubs();
-        MOCKER(&aclrtGetDeviceImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
+        if (mockFilter) {
+            MOCKER(&SkipSanitizerLaunch).stubs().will(returnValue(false));
+        }
+        if (summary == nullptr) {
+            MOCKER(&ReportKernelSummary, void(*)(LaunchContextSP)).stubs();
+        } else {
+            MOCKER(&ReportKernelSummary, void(*)(LaunchContextSP)).stubs().will(invoke(summary));
+        }
+        MOCKER(&aclrtGetDeviceImplOrigin).stubs().will(invoke(+[](int32_t *device) {
+            *device = 0;
+            return ACL_SUCCESS;
+        }));
         MOCKER(&LocalDevice::Notify).stubs().will(returnValue(0));
         MOCKER(&aclrtMemcpyImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
         MOCKER(&RunDBITask, FuncContextSP(*)(const LaunchContextSP &)).stubs().will(invoke(RunDBITaskSpyStub));
@@ -435,3 +452,229 @@ TEST_F(HijackedFuncOfAclrtLaunchKernelWithHostArgsTest, sanitizer_pre_refresh_db
     ASSERT_EQ(g_dbiArgsSizeSeen, DECLARED_ARG_SIZE);
     DBITaskConfig::Instance().argsSize_ = 0;
 }
+
+namespace {
+
+using HostArgsHook = HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl;
+
+// Replace the Runtime entry without bypassing the real sanitizer Call/Pre/Post path.
+class LaunchWithRuntimeStub : public HostArgsHook {
+public:
+    explicit LaunchWithRuntimeStub(FuncType origin) { originfunc_ = origin; }
+};
+
+struct LaunchProbe {
+    using Event = std::pair<aclrtStream, char>;
+    void Record(aclrtStream stream, char stage)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.emplace_back(stream, stage);
+    }
+    std::mutex mutex;
+    std::vector<Event> events;
+    aclrtStream failedStream = nullptr;
+    aclrtStream blockingStream = nullptr;
+    std::promise<void> *firstEntered = nullptr;
+    std::shared_future<void> continueFirst;
+};
+LaunchProbe *g_launchProbe = nullptr;
+thread_local aclrtStream g_currentStream = nullptr;
+
+aclError TraceLaunch(aclrtFuncHandle, uint32_t, aclrtStream stream, aclrtLaunchKernelCfg *,
+    void *, size_t, aclrtPlaceHolderInfo *, size_t)
+{
+    g_currentStream = stream;
+    g_launchProbe->Record(stream, 'L');
+    if (stream == g_launchProbe->blockingStream) {
+        g_launchProbe->firstEntered->set_value();
+        g_launchProbe->continueFirst.wait();
+    }
+    return stream == g_launchProbe->failedStream ? ACL_ERROR_INTERNAL_ERROR : ACL_SUCCESS;
+}
+
+aclError TraceSync(aclrtStream stream)
+{
+    g_launchProbe->Record(stream, 'S');
+    return ACL_SUCCESS;
+}
+
+void TraceFinalize(uint8_t *, uint64_t, const LaunchRecordParams *)
+{
+    g_launchProbe->Record(g_currentStream, 'F');
+}
+
+void TraceSummary(LaunchContextSP launch)
+{
+    g_launchProbe->Record(launch->GetLaunchParam().stream, 'K');
+}
+
+aclError CallTracedLaunch(aclrtFuncHandle funcHandle, aclrtStream stream)
+{
+    LaunchWithRuntimeStub hook(TraceLaunch);
+    std::array<uint64_t, 8> args{};
+    aclrtLaunchKernelCfg config{};
+    return hook.Call(funcHandle, 1, stream, &config, args.data(), sizeof(args), nullptr, 0);
+}
+
+class SanitizerLaunchFlowTest : public HijackedFuncOfAclrtLaunchKernelWithHostArgsTest {
+public:
+    void SetUp() override
+    {
+        MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+        HijackedFuncOfAclrtLaunchKernelWithHostArgsTest::SetUp();
+        FuncSelector::Instance().Set(ToolType::SANITIZER);
+        savedInterrupted_ = GetKillRunningKernelFlag();
+        GetKillRunningKernelFlag() = false;
+        g_launchProbe = &probe_;
+    }
+
+    void TearDown() override
+    {
+        GetKillRunningKernelFlag() = savedInterrupted_;
+        g_launchProbe = nullptr;
+        HijackedFuncOfAclrtLaunchKernelWithHostArgsTest::TearDown();
+    }
+
+protected:
+    void MockFlow(bool mockFilter = true)
+    {
+        MockSanitizerPreCommon(true, mockFilter, TraceSummary);
+        MOCKER(&LocalProcess::NotifyKernelBinary).stubs().will(returnValue(0));
+        MOCKER(&FinalizeSanitizerLaunch).stubs().will(invoke(TraceFinalize));
+        MOCKER(&SyncStreamWithInterrupt).stubs().will(invoke(TraceSync));
+    }
+    LaunchProbe probe_;
+    bool savedInterrupted_ = false;
+};
+
+// 测试场景：静态插桩 HostArgs 下发被跳过，调用方参数末槽为非零
+// 测试预期：原始参数指针、长度和内容不变，不启动检测前后处理
+TEST_F(SanitizerLaunchFlowTest, skipped_static_kernel_forwards_original_host_args)
+{
+    MockStaticStubKernel();
+    MOCKER(&BindSigIntHandler).stubs();
+    MOCKER(&SkipSanitizerLaunch).expects(once()).will(returnValue(true));
+    MOCKER(&aclrtGetDeviceImplOrigin).stubs().will(invoke(+[](int32_t *device) {
+        *device = 0;
+        return ACL_SUCCESS;
+    }));
+    GetSectionHeadersVecFn getSectionHeadersFn = &GetSectionHeaders;
+    MOCKER(getSectionHeadersFn).stubs().will(invoke(GetSectionHeadersWithArgSizeStub));
+    MOCKER(aclrtFunctionGetParamCountImplOrigin).stubs().will(invoke(GetParamCountFailStub));
+    MOCKER(&ReportKernelSummary, void(*)(LaunchContextSP)).expects(never());
+    MOCKER(&RunDBITask, FuncContextSP(*)(const LaunchContextSP &)).expects(never());
+    MOCKER(&FinalizeSanitizerLaunch).expects(never());
+    MOCKER(&SyncStreamWithInterrupt).expects(never());
+    MOCKER(InitSanitizerLaunch).expects(never());
+
+    static std::array<uint64_t, DECLARED_ARG_SIZE / sizeof(uint64_t)> args{};
+    args.back() = 0xDEADBEEFULL;
+    LaunchWithRuntimeStub hook(+[](aclrtFuncHandle, uint32_t, aclrtStream stream, aclrtLaunchKernelCfg *,
+        void *hostArgs, size_t argsSize, aclrtPlaceHolderInfo *, size_t) -> aclError {
+        g_launchProbe->Record(stream, 'L');
+        if (hostArgs == nullptr || argsSize != DECLARED_ARG_SIZE) {
+            ADD_FAILURE() << "Unexpected HostArgs layout";
+            return ACL_ERROR_INTERNAL_ERROR;
+        }
+        EXPECT_EQ(hostArgs, args.data());
+        EXPECT_EQ(static_cast<const uint64_t *>(hostArgs)[MEM_INFO_OFFSET / sizeof(uintptr_t)], 0xDEADBEEFULL);
+        return ACL_SUCCESS;
+    });
+    aclrtLaunchKernelCfg cfg{};
+    EXPECT_EQ(hook.Call(funcHandle_, 1, &placeholder_, &cfg, args.data(), sizeof(args), nullptr, 0), ACL_SUCCESS);
+    EXPECT_EQ(args.back(), 0xDEADBEEFULL);
+    EXPECT_FALSE(DevMemManager::Instance().IsSkipKernel());
+    const std::vector<LaunchProbe::Event> expected{{&placeholder_, 'L'}};
+    EXPECT_EQ(probe_.events, expected);
+}
+
+class SanitizerLaunchFlowDeathTest : public SanitizerLaunchFlowTest {};
+
+TEST_F(SanitizerLaunchFlowDeathTest, CU_05_nested_runtime_forwarding_does_not_consume_an_ordinal)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(([&] {
+        MockFlow(false);
+        SanitizerConfig config{};
+        config.launchCount = 2;
+        MOCKER(&SanitizerConfigManager::GetConfig).stubs().will(returnValue(config));
+        const auto stream = static_cast<aclrtStream>(&placeholder_);
+        LaunchWithRuntimeStub outer(+[](aclrtFuncHandle handle, uint32_t blocks, aclrtStream stm,
+            aclrtLaunchKernelCfg *cfg, void *args, size_t size, aclrtPlaceHolderInfo *ph, size_t num) {
+            LaunchWithRuntimeStub inner(TraceLaunch);
+            return inner.Call(handle, blocks, stm, cfg, args, size, ph, num);
+        });
+        std::array<uint64_t, 8> args{};
+        aclrtLaunchKernelCfg cfg{};
+        if (outer.Call(funcHandle_, 1, stream, &cfg, args.data(), sizeof(args), nullptr, 0) != ACL_SUCCESS ||
+            CallTracedLaunch(funcHandle_, stream) != ACL_SUCCESS ||
+            CallTracedLaunch(funcHandle_, stream) != ACL_SUCCESS) {
+            std::_Exit(2);
+        }
+        const std::vector<LaunchProbe::Event> expected{
+            {stream, 'K'}, {stream, 'L'}, {stream, 'S'}, {stream, 'F'},
+            {stream, 'K'}, {stream, 'L'}, {stream, 'S'}, {stream, 'F'}, {stream, 'L'}};
+        std::_Exit(probe_.events == expected ? 0 : 1);
+    }()), testing::ExitedWithCode(0), "");
+}
+
+TEST_F(SanitizerLaunchFlowTest, CU_06_same_device_streams_keep_launch_sync_and_records_together)
+{
+    MockFlow();
+    uint64_t otherStream = 0;
+    auto first = static_cast<aclrtStream>(&placeholder_);
+    auto second = static_cast<aclrtStream>(&otherStream);
+    std::promise<void> firstEntered;
+    std::promise<void> releaseFirst;
+    std::promise<void> secondStarted;
+    probe_.blockingStream = first;
+    probe_.firstEntered = &firstEntered;
+    probe_.continueFirst = releaseFirst.get_future().share();
+    auto firstCall = std::async(std::launch::async, [&] { return CallTracedLaunch(funcHandle_, first); });
+    auto entered = firstEntered.get_future().wait_for(std::chrono::seconds(5));
+    EXPECT_EQ(entered, std::future_status::ready);
+    auto secondCall = std::async(std::launch::async, [&] {
+        secondStarted.set_value();
+        return CallTracedLaunch(funcHandle_, second);
+    });
+    secondStarted.get_future().wait();
+    releaseFirst.set_value();
+    EXPECT_EQ(firstCall.get(), ACL_SUCCESS);
+    EXPECT_EQ(secondCall.get(), ACL_SUCCESS);
+    const std::vector<LaunchProbe::Event> expected{
+        {first, 'K'}, {first, 'L'}, {first, 'S'}, {first, 'F'},
+        {second, 'K'}, {second, 'L'}, {second, 'S'}, {second, 'F'}};
+    EXPECT_EQ(probe_.events, expected);
+}
+
+TEST_F(SanitizerLaunchFlowTest, CU_07_failed_launch_releases_device_and_next_launch_finishes)
+{
+    MockFlow();
+    uint64_t otherStream = 0;
+    auto first = static_cast<aclrtStream>(&placeholder_);
+    auto second = static_cast<aclrtStream>(&otherStream);
+    probe_.failedStream = first;
+    EXPECT_EQ(CallTracedLaunch(funcHandle_, first), ACL_ERROR_INTERNAL_ERROR);
+    EXPECT_EQ(CallTracedLaunch(funcHandle_, second), ACL_SUCCESS);
+    const std::vector<LaunchProbe::Event> expected{
+        {first, 'K'}, {first, 'L'}, {second, 'K'}, {second, 'L'}, {second, 'S'}, {second, 'F'}};
+    EXPECT_EQ(probe_.events, expected);
+}
+
+TEST_F(SanitizerLaunchFlowTest, CU_08_sync_error_still_attempts_readback)
+{
+    MockSanitizerPreCommon(true, true, TraceSummary);
+    MOCKER(&LocalProcess::NotifyKernelBinary).stubs().will(returnValue(0));
+    MOCKER(&LocalProcess::BeginKernelReport).expects(never());
+    MOCKER(&SyncStreamWithInterrupt).expects(once()).will(invoke(+[](aclrtStream stream) -> aclError {
+        g_launchProbe->Record(stream, 'S');
+        return ACL_ERROR_INTERNAL_ERROR;
+    }));
+    MOCKER(&FinalizeSanitizerLaunch).expects(once()).will(invoke(TraceFinalize));
+
+    EXPECT_EQ(CallTracedLaunch(funcHandle_, &placeholder_), ACL_SUCCESS);
+    const std::vector<LaunchProbe::Event> expected{
+        {&placeholder_, 'K'}, {&placeholder_, 'L'}, {&placeholder_, 'S'}, {&placeholder_, 'F'}};
+    EXPECT_EQ(probe_.events, expected);
+}
+} // namespace

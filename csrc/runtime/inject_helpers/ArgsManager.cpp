@@ -139,7 +139,10 @@ ArgsContextSP ArgsManager::CreateContext(aclrtFuncHandle funcHandle, aclrtArgsHa
         return nullptr;
     }
     auto ctx = make_shared<ArgsHandleContext>(funcHandle, argsHandle);
-    contexts_[argsHandle] = ctx;
+    {
+        lock_guard<mutex> lock(contextsMtx_);
+        contexts_[argsHandle] = ctx;
+    }
     return ctx;
 }
 
@@ -149,7 +152,10 @@ ArgsContextSP ArgsManager::CreateContext(void *args, uint32_t argsSize, bool isD
         return nullptr;
     }
     auto ctx = make_shared<ArgsRawContext>(args, argsSize, isDeviceArgs);
-    contexts_[args] = ctx;
+    {
+        lock_guard<mutex> lock(contextsMtx_);
+        contexts_[args] = ctx;
+    }
     return ctx;
 }
 
@@ -159,7 +165,10 @@ ArgsContextSP ArgsManager::CreateContext(void *args, uint32_t argsSize, const st
         return nullptr;
     }
     auto ctx = make_shared<ArgsRawContext>(args, argsSize, placeHolderArray);
-    contexts_[args] = ctx;
+    {
+        lock_guard<mutex> lock(contextsMtx_);
+        contexts_[args] = ctx;
+    }
     return ctx;
 }
 
@@ -173,12 +182,16 @@ ArgsContextSP ArgsManager::CreateContext(void **args, size_t paramCount, const s
     if (ctx == nullptr) {
         return nullptr;
     }
-    contexts_[args] = ctx;
+    {
+        lock_guard<mutex> lock(contextsMtx_);
+        contexts_[args] = ctx;
+    }
     return ctx;
 }
 
 ArgsContextSP ArgsManager::GetContext(aclrtArgsHandle argsHandle) const
 {
+    lock_guard<mutex> lock(contextsMtx_);
     auto it = contexts_.find(argsHandle);
     if (it == contexts_.end()) {
         return nullptr;

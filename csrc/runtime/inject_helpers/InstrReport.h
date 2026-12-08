@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 #include "utils/Protocol.h"
@@ -44,6 +45,21 @@ std::string GetTargetArchName(const FuncContextSP &funcCtx);
 std::string GetArchName(KernelType kernelType, const std::string &socVersion);
 
 bool SkipSanitizer(std::string const &kernelName);
+
+// 普通 launch 在名称匹配后才占用当前进程的检测序号
+bool SkipSanitizerLaunch(std::string const &kernelName, aclrtStream stream, bool isSink);
+
+// 在 Pre、原始下发和 Post 期间保护同设备记录；嵌套钩子只执行原始下发
+class SanitizerLaunchGuard {
+public:
+    SanitizerLaunchGuard();
+    ~SanitizerLaunchGuard();
+    bool ShouldBypass() const { return bypass_; }
+
+private:
+    std::unique_lock<std::mutex> lock_;
+    bool bypass_{false};
+};
 
 void ReportKernelSummary(uint64_t launchId);
 

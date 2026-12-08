@@ -82,7 +82,7 @@ bool HijackedFuncOfAclrtLaunchKernelWithConfigImpl::InitParam(
     regId_ = funcCtx_->GetRegisterContext()->GetRegisterId();
     newArgsCtx_ = launchCtx_->GetArgsContext();
     devId_ = DeviceContext::GetRunningDeviceId();
-    isSink_ = LaunchManager::GetOrCreateStreamInfo(stream).binded;
+    isSink_ = LaunchManager::GetStreamInfo(stream).binded;
     if (IsOpProf()) {
         profObj_ = std::make_shared<ProfDataCollect>(launchCtx_);
     }
@@ -213,6 +213,13 @@ aclError HijackedFuncOfAclrtLaunchKernelWithConfigImpl::Call(
     aclrtFuncHandle funcHandle, uint32_t blockDim, aclrtStream stream,
     aclrtLaunchKernelCfg *cfg, aclrtArgsHandle argsHandle, void *reserve)
 {
+    SanitizerLaunchGuard launchGuard;
+    if (launchGuard.ShouldBypass()) {
+        if (originfunc_ == nullptr) {
+            return EmptyFunc();
+        }
+        return originfunc_(funcHandle, blockDim, stream, cfg, argsHandle, reserve);
+    }
     Pre(funcHandle, blockDim, stream, cfg, argsHandle, reserve);
     if (originfunc_ == nullptr) {
         ERROR_LOG("%s Hijacked func pointer is nullptr.", __FUNCTION__);
@@ -230,7 +237,7 @@ void HijackedFuncOfAclrtLaunchKernelWithConfigImpl::SanitizerPre()
     BindSigIntHandler();
 
     std::string kernelName = launchCtx_->GetFuncContext()->GetKernelName();
-    skipSanitizer_ = SkipSanitizer(kernelName);
+    skipSanitizer_ = SkipSanitizerLaunch(kernelName, stream_, isSink_);
     if (skipSanitizer_) {
         return;
     }

@@ -158,7 +158,7 @@ bool HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl::InitParam(
     }
     funcCtx_ = launchCtx_->GetFuncContext();
     regId_ = funcCtx_->GetRegisterContext()->GetRegisterId();
-    isSink_ = LaunchManager::GetOrCreateStreamInfo(stream).binded;
+    isSink_ = LaunchManager::GetStreamInfo(stream).binded;
     if (IsOpProf()) {
         profObj_ = std::make_shared<ProfDataCollect>(launchCtx_);
     }
@@ -188,7 +188,7 @@ void HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl::SanitizerPre()
     BindSigIntHandler();
 
     std::string kernelName = launchCtx_->GetFuncContext()->GetKernelName();
-    skipSanitizer_ = SkipSanitizer(kernelName);
+    skipSanitizer_ = SkipSanitizerLaunch(kernelName, stream_, isSink_);
     if (skipSanitizer_) {
         return;
     }
@@ -433,6 +433,14 @@ aclError HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl::Call(aclrtFuncHandle f
     aclrtStream stream, aclrtLaunchKernelCfg *cfg, void *hostArgs, size_t argsSize,
     aclrtPlaceHolderInfo *placeHolderArray, size_t placeHolderNum)
 {
+    SanitizerLaunchGuard launchGuard;
+    if (launchGuard.ShouldBypass()) {
+        if (originfunc_ == nullptr) {
+            return EmptyFunc();
+        }
+        return originfunc_(funcHandle, blockDim, stream, cfg, hostArgs, argsSize,
+            placeHolderArray, placeHolderNum);
+    }
     Pre(funcHandle, blockDim, stream, cfg,
         hostArgs, argsSize, placeHolderArray, placeHolderNum);
     if (originfunc_ == nullptr) {

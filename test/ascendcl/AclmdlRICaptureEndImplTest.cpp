@@ -25,6 +25,5 @@ TEST(AclmdlRICaptureEndImpl, call_pre_function_expect_stream_no_record_sink)
     int stream{};
     aclmdlRI ri{};
     instance.Pre(&stream, &ri);
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(&stream);
-    ASSERT_FALSE(streamInfo.binded);
+    ASSERT_FALSE(LaunchManager::GetStreamInfo(&stream).binded);
 }

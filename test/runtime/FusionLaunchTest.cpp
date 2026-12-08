@@ -468,8 +468,8 @@ protected:
         KernelContext::Instance().Reset();
         ASSERT_EQ(KernelContext::Instance().GetNextRegisterId(), 0);
         DevMemManager::Instance().SetMemoryInitFlag(false);
-        savedBound = LaunchManager::GetOrCreateStreamInfo(reinterpret_cast<void *>(0xcc002)).binded;
-        LaunchManager::GetOrCreateStreamInfo(reinterpret_cast<void *>(0xcc002)).binded = false;
+        savedBound = LaunchManager::GetStreamInfo(reinterpret_cast<void *>(0xcc002)).binded;
+        LaunchManager::SetStreamBinded(reinterpret_cast<void *>(0xcc002), false);
         MOCKER(HasStaticStub, bool (*)(const rtDevBinary_t &)).stubs().will(invoke(
             +[](const rtDevBinary_t &) { return staticStub; }));
         MOCKER(&LocalProcess::Notify).stubs().will(returnValue(0));
@@ -492,7 +492,7 @@ protected:
     }
     void TearDown() override
     {
-        LaunchManager::GetOrCreateStreamInfo(reinterpret_cast<void *>(0xcc002)).binded = savedBound;
+        LaunchManager::SetStreamBinded(reinterpret_cast<void *>(0xcc002), savedBound);
         KernelContext::Instance().Reset();
         EXPECT_FALSE(KernelContext::Instance().CheckHdlVaild(reinterpret_cast<void *>(0xcc001)));
         DevMemManager::Instance().SetMemoryInitFlag(false);
@@ -603,7 +603,7 @@ TEST_F(FusionLaunch, DeviceArgumentsAndSinkForwardOriginalOnce)
     input.args.isNoNeedH2DCopy = 1;
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     input.args.isNoNeedH2DCopy = 0;
-    LaunchManager::GetOrCreateStreamInfo(reinterpret_cast<void *>(0xcc002)).binded = true;
+    LaunchManager::SetStreamBinded(reinterpret_cast<void *>(0xcc002), true);
     EXPECT_EQ(Run(), RT_ERROR_NONE);
     EXPECT_EQ(calls, 2);
 }

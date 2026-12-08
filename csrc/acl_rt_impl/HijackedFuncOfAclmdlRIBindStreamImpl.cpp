@@ -24,6 +24,5 @@ HijackedFuncOfAclmdlRIBindStreamImpl::HijackedFuncOfAclmdlRIBindStreamImpl()
 
 void HijackedFuncOfAclmdlRIBindStreamImpl::Pre(aclmdlRI modelRI, aclrtStream stream, uint32_t flag)
 {
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(stream);
-    streamInfo.binded = true;
+    LaunchManager::SetStreamBinded(stream, true);
 }

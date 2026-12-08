@@ -137,15 +137,18 @@ void MemoryGuard::FillAllMemGuard()
 {
     if (!memGuardEnable_) return;
 
+    // 保护区按设备登记，只在当前设备上下文中操作该设备的地址
+    const int32_t deviceId = DeviceContext::Local().GetDeviceId();
     std::lock_guard<std::mutex> lock(mutex_);
-
-    for (auto &deviceMemMapIt : guardMemMap_) {
-        for (auto &blockInfoIt : deviceMemMapIt.second) {
-            GuardBlockInfo &blockInfo = blockInfoIt.second;
-            // 填充前后保护区
-            FillGuard(blockInfo.GetFrontStart(), frontSize_);
-            FillGuard(blockInfo.GetBackStart(), backSize_);
-        }
+    auto deviceMemMapIt = guardMemMap_.find(deviceId);
+    if (deviceMemMapIt == guardMemMap_.end()) {
+        return;
+    }
+    for (auto &blockInfoIt : deviceMemMapIt->second) {
+        GuardBlockInfo &blockInfo = blockInfoIt.second;
+        // 填充前后保护区
+        FillGuard(blockInfo.GetFrontStart(), frontSize_);
+        FillGuard(blockInfo.GetBackStart(), backSize_);
     }
 }
 
@@ -180,20 +183,22 @@ void MemoryGuard::CheckAllMemGuard()
 {
     if (!memGuardEnable_) return;
 
+    const int32_t deviceId = DeviceContext::Local().GetDeviceId();
     std::lock_guard<std::mutex> lock(mutex_);
+    auto deviceMemMapIt = guardMemMap_.find(deviceId);
+    if (deviceMemMapIt == guardMemMap_.end()) {
+        return;
+    }
+    for (auto &blockInfoIt : deviceMemMapIt->second) {
+        GuardBlockInfo &blockInfo = blockInfoIt.second;
 
-    for (auto &deviceMemMapIt : guardMemMap_) {
-        for (auto &blockInfoIt : deviceMemMapIt.second) {
-            GuardBlockInfo &blockInfo = blockInfoIt.second;
+        // 检查前后保护区
+        CheckGuard(blockInfo.GetFrontStart(), frontSize_, blockInfo.frontErrStart, blockInfo.frontErrBytes);
+        CheckGuard(blockInfo.GetBackStart(), backSize_, blockInfo.backErrStart, blockInfo.backErrBytes);
 
-            // 检查前后保护区
-            CheckGuard(blockInfo.GetFrontStart(), frontSize_, blockInfo.frontErrStart, blockInfo.frontErrBytes);
-            CheckGuard(blockInfo.GetBackStart(), backSize_, blockInfo.backErrStart, blockInfo.backErrBytes);
-
-            // 存在越界写时，生成告警信息并传给工具侧
-            if (blockInfo.frontErrBytes + blockInfo.backErrBytes != 0) {
-                GenGMAddrErr(blockInfo);
-            }
+        // 存在越界写时，生成告警信息并传给工具侧
+        if (blockInfo.frontErrBytes + blockInfo.backErrBytes != 0) {
+            GenGMAddrErr(blockInfo);
         }
     }
 }

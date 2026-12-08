@@ -14,7 +14,9 @@
  * See the Mulan PSL v2 for more details.
  * ------------------------------------------------------------------------- */
 
+#include <array>
 #include <cstring>
+#include <thread>
 #include "runtime/inject_helpers/LaunchArgs.h"
 #include <gtest/gtest.h>
 #include <cstdlib>
@@ -137,4 +139,35 @@ TEST(LaunchArgsTest, inserting_meminfo_before_tiling_preserves_host_input_offset
     EXPECT_EQ(args.args, original.data());
     EXPECT_EQ(args.argsSize, original.size());
     EXPECT_EQ(args.tilingDataOffset, 0U);
+}
+
+// 测试场景：跨卡并发下发时，多个线程同时向进程共享的 ArgsManager 创建并查询各自参数上下文
+// 测试预期：每个线程均能稳定创建并读回与自身参数缓冲对应的上下文，不发生数据竞争
+TEST_F(ArgsManagerTest, concurrent_create_and_get_context_preserves_each_entry)
+{
+    constexpr size_t kThreads = 4;
+    constexpr size_t kIters = 200;
+    std::vector<std::array<uint8_t, 16>> buffers(kThreads * kIters);
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (size_t t = 0; t < kThreads; ++t) {
+        workers.emplace_back([t, &buffers]() {
+            auto &mgr = ArgsManager::Instance();
+            for (size_t i = 0; i < kIters; ++i) {
+                auto &buf = buffers[t * kIters + i];
+                buf.fill(static_cast<uint8_t>(t * 16 + (i & 0x0F)));
+                auto created = mgr.CreateContext(buf.data(), static_cast<uint32_t>(buf.size()),
+                    std::vector<aclrtPlaceHolderInfo>{});
+                ASSERT_NE(created, nullptr);
+                EXPECT_EQ(mgr.GetContext(buf.data()), created);
+            }
+        });
+    }
+    for (auto &w : workers) {
+        w.join();
+    }
+    auto &mgr = ArgsManager::Instance();
+    for (auto &buf : buffers) {
+        EXPECT_NE(mgr.GetContext(buf.data()), nullptr);
+    }
 }

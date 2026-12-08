@@ -30,6 +30,7 @@ int copyNumber;
 int failCopy;
 bool failMemset;
 int frees;
+int32_t activeDeviceId = 640;
 aclError Copy(void *dst, size_t capacity, const void *src, size_t size, aclrtMemcpyKind) {
     if (++copyNumber == failCopy || size > capacity) {
         return ACL_ERROR_INTERNAL_ERROR;
@@ -54,7 +55,7 @@ aclError Release(void *ptr) {
     return ACL_SUCCESS;
 }
 aclError Device(int32_t *id) {
-    *id = 640;
+    *id = activeDeviceId;
     return ACL_SUCCESS;
 }
 }
@@ -67,6 +68,7 @@ protected:
         failCopy = -1;
         failMemset = false;
         frees = 0;
+        activeDeviceId = 640;
         MOCKER(aclrtGetDeviceImplOrigin).stubs().will(invoke(Device));
         ThreadContext::Instance().SetDeviceId(640);
         MemoryManage::Instance().Reset();
@@ -81,6 +83,7 @@ protected:
         DevMemManager::Instance().SetMemoryInitFlag(false);
     }
     void TearDown() override {
+        activeDeviceId = 640;
         DevMemManager::Instance().Free();
         MemoryManage::Instance().Reset();
         GlobalMockObject::verify();
@@ -105,6 +108,51 @@ protected:
         head.offsetInfo.simtErrorInfo.size = 64;
     }
 };
+
+// 测试场景：CU-10，同一进程在两个逻辑设备上保存寄存器快照
+// 测试预期：不同设备使用独立快照，同一设备的后续更新复用本设备快照
+TEST_F(PeerOnlineLaunch, CU_10_register_snapshots_are_isolated_by_device)
+{
+    const std::string previousSoc640 = DeviceContext::Instance(640).GetSocVersion();
+    const std::string previousSoc641 = DeviceContext::Instance(641).GetSocVersion();
+    DeviceContext::Instance(640).SetSocVersion("UnknownSoc");
+    DeviceContext::Instance(641).SetSocVersion("UnknownSoc");
+    SanitizerLaunchInit init;
+    activeDeviceId = 640;
+    ASSERT_TRUE(init.AssignGlobalHead());
+    RecordGlobalHead previous640 = init.globalHead_;
+    activeDeviceId = 641;
+    ASSERT_TRUE(init.AssignGlobalHead());
+    RecordGlobalHead previous641 = init.globalHead_;
+
+    RecordGlobalHead heads[2]{};
+    SanitizerLaunchFinalize finalize;
+    finalize.globalHead_ = &heads[0];
+
+    activeDeviceId = 640;
+    heads[0].registers[0].fmatrix = 640;
+    ASSERT_TRUE(finalize.RegistersD2H());
+    activeDeviceId = 641;
+    heads[1].registers[0].fmatrix = 641;
+    finalize.globalHead_ = &heads[1];
+    ASSERT_TRUE(finalize.RegistersD2H());
+
+    activeDeviceId = 640;
+    ASSERT_TRUE(init.AssignGlobalHead());
+    EXPECT_EQ(init.globalHead_.registers[0].fmatrix, 640U);
+    activeDeviceId = 641;
+    ASSERT_TRUE(init.AssignGlobalHead());
+    EXPECT_EQ(init.globalHead_.registers[0].fmatrix, 641U);
+
+    finalize.globalHead_ = &previous640;
+    activeDeviceId = 640;
+    ASSERT_TRUE(finalize.RegistersD2H());
+    finalize.globalHead_ = &previous641;
+    activeDeviceId = 641;
+    ASSERT_TRUE(finalize.RegistersD2H());
+    DeviceContext::Instance(640).SetSocVersion(previousSoc640);
+    DeviceContext::Instance(641).SetSocVersion(previousSoc641);
+}
 
 TEST_F(PeerOnlineLaunch, RealHostWriterKeepsAllBlocksRangesAndPointersInsideTheirBlock) {
     for (uint32_t locals : {0U, 1U, 3U}) {

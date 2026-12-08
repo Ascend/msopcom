@@ -99,7 +99,7 @@ bool HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl::InitParam(void *func, 
     }
     funcCtx_ = launchCtx_->GetFuncContext();
     regId_ = funcCtx_->GetRegisterContext()->GetRegisterId();
-    isSink_ = LaunchManager::GetOrCreateStreamInfo(stream).binded;
+    isSink_ = LaunchManager::GetStreamInfo(stream).binded;
     if (IsOpProf()) {
         profObj_ = std::make_shared<ProfDataCollect>(launchCtx_);
     }
@@ -127,7 +127,7 @@ void HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl::SanitizerPre() {
     BindSigIntHandler();
 
     std::string kernelName = launchCtx_->GetFuncContext()->GetKernelName();
-    skipSanitizer_ = SkipSanitizer(kernelName);
+    skipSanitizer_ = SkipSanitizerLaunch(kernelName, stream_, isSink_);
     if (skipSanitizer_) {
         return;
     }
@@ -308,6 +308,14 @@ void HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl::Pre(void *func, dim3 g
 aclError HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl::Call(void *func, dim3 gridDim, dim3 blockDim,
     size_t dynUbufSize, aclrtStream stream, aclrtLaunchKernelCfg *cfg, void *hostArgs, size_t argsSize,
     aclrtPlaceHolderInfo *placeHolderArray, size_t placeHolderNum) {
+    SanitizerLaunchGuard launchGuard;
+    if (launchGuard.ShouldBypass()) {
+        if (originfunc_ == nullptr) {
+            return EmptyFunc();
+        }
+        return originfunc_(func, gridDim, blockDim, dynUbufSize, stream, cfg, hostArgs, argsSize,
+            placeHolderArray, placeHolderNum);
+    }
     Pre(func, gridDim, blockDim, dynUbufSize, stream, cfg, hostArgs, argsSize, placeHolderArray, placeHolderNum);
     if (originfunc_ == nullptr) {
         ERROR_LOG("%s Hijacked func pointer is nullptr.", __FUNCTION__);

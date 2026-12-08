@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -71,6 +72,13 @@ public:
     ssize_t Wait(std::string& msg, uint32_t timeOut = 10) const;
     int TerminateWithSignal(int signo = SIGINT) const;
 
+    // 在访问检测进程状态前拒绝复用 fork 继承的状态
+    static void CheckProcessOwner();
+    // 只序列化同一设备的常规算子检测，查表锁在等待设备锁前释放
+    static std::unique_lock<std::mutex> LockSanitizerLaunch(int32_t deviceId);
+    // 为名称命中的下发分配一基序号；0 表示耗尽
+    static uint64_t ReserveSanitizerLaunchOrdinal();
+
 protected:
     // 设备连接表和编号源属于整个 Host 进程，由所有设备连接共享
     struct ProcessState {
@@ -78,11 +86,11 @@ protected:
         std::mutex devicesMutex; // 防止 devices 在多线程下被同时修改
         std::unordered_map<int32_t, std::unique_ptr<LocalDevice>> devices; // 当前 Host 进程的设备连接对象表
         std::atomic<uint64_t> nextOrderId{1};
+        std::map<int32_t, std::mutex> sanitizerLaunchLocks; // 由 devicesMutex 保护表结构
+        std::atomic<uint64_t> sanitizerLaunchCount{0}; // 独立于通信包序号
     };
     // 首次访问时在 LocalProcess.cpp 中创建进程共享状态
     static ProcessState &State();
-    // 发包加锁前检查 PID，防止 fork 子进程等待父进程遗留的设备锁
-    static void CheckProcessOwner();
     // 从当前 Host 进程的共享编号源取一个业务号；0 表示编号耗尽
     static uint64_t ReserveOrderId();
 

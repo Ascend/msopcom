@@ -20,6 +20,7 @@
 #include "runtime/inject_helpers/MemGuard.h"
 #include "runtime/inject_helpers/LocalDevice.h"
 #include "runtime/inject_helpers/ConfigManager.h"
+#include "runtime/inject_helpers/DeviceContext.h"
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "core/FuncSelector.h"
 #undef private
@@ -71,6 +72,81 @@ void MemGuardTest_MallocRecordAfterCheck(void *actualAddr, void *useraddr, size_
     ASSERT_EQ(blockInfo.userSize, userSize);
     ASSERT_EQ(blockInfo.frontGuardSize, frontSize);
     ASSERT_EQ(blockInfo.backGuardSize, backSize);
+}
+
+static int32_t g_memGuardDeviceId = 640;
+static LocalProcess *g_guardWarningConnection = nullptr;
+
+ssize_t CaptureGuardWarning(LocalProcess *connection, std::string)
+{
+    g_guardWarningConnection = connection;
+    return 0;
+}
+
+aclError MemGuardDeviceStub(int32_t *deviceId)
+{
+    *deviceId = g_memGuardDeviceId;
+    return ACL_ERROR_NONE;
+}
+
+// 测试场景：CU-11，两个设备均登记保护区，当前 Runtime 设备为 640
+// 测试预期：只填充设备 640 的保护区，设备 641 的保护区保持原值
+TEST(MemGuardTestSuit, CU_11_fill_only_current_device_guard_partition)
+{
+    GlobalMockObject::verify();
+    auto &guard = MemoryGuard::Instance();
+    const bool previousInit = guard.memGuardInit_;
+    const bool previousEnable = guard.memGuardEnable_;
+    size_t previousFront = 0;
+    size_t previousBack = 0;
+    unsigned char previousPattern = 0;
+    guard.GetGuardSizes(previousFront, previousBack);
+    guard.GetGuardPattern(previousPattern);
+    guard.ClearGuardBlockMap();
+    guard.SetGuardSizes(0, 4);
+    guard.SetGuardPattern(0xAA);
+    guard.memGuardInit_ = true;
+    guard.memGuardEnable_ = true;
+
+    constexpr size_t userSize = 4;
+    std::vector<uint8_t> device640(guard.GetTotalSize(userSize), 0);
+    std::vector<uint8_t> device641(guard.GetTotalSize(userSize), 0);
+    DeviceContext::Instance(640).SetDeviceId(640);
+    DeviceContext::Instance(641).SetDeviceId(641);
+    MOCKER(aclrtGetDeviceImplOrigin).stubs().will(invoke(MemGuardDeviceStub));
+    MOCKER(&aclrtMemsetImplOrigin).stubs().will(invoke(MemsetStub));
+    MOCKER(&aclrtMemcpyImplOrigin).stubs().will(invoke(MemcpyStub));
+    void *user640 = device640.data();
+    void *user641 = device641.data();
+    g_memGuardDeviceId = 640;
+    guard.MallocProc(&user640, userSize);
+    g_memGuardDeviceId = 641;
+    guard.MallocProc(&user641, userSize);
+    auto &device641Connection = LocalDevice::GetInstance(641, CommType::MEMORY);
+
+    g_memGuardDeviceId = 640;
+    guard.FillAllMemGuard();
+    EXPECT_EQ(device640[userSize], 0xAA);
+    EXPECT_EQ(device641[userSize], 0);
+    g_memGuardDeviceId = 641;
+    guard.FillAllMemGuard();
+    device641[userSize] = 0x11;
+
+    // Card 640 is still intact; card 641 must report its own damaged guard.
+    g_guardWarningConnection = nullptr;
+    MOCKER(&LocalDevice::Notify).expects(once()).will(invoke(CaptureGuardWarning));
+    g_memGuardDeviceId = 640;
+    guard.CheckAllMemGuard();
+    EXPECT_EQ(g_guardWarningConnection, nullptr);
+    g_memGuardDeviceId = 641;
+    guard.CheckAllMemGuard();
+    EXPECT_EQ(g_guardWarningConnection, &device641Connection);
+    guard.ClearGuardBlockMap();
+    guard.memGuardInit_ = previousInit;
+    guard.memGuardEnable_ = previousEnable;
+    guard.SetGuardSizes(previousFront, previousBack);
+    guard.SetGuardPattern(previousPattern);
+    GlobalMockObject::verify();
 }
 
 TEST(MemGuardTestSuit, memGuard_test_set_guard_size)

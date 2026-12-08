@@ -311,3 +311,90 @@ TEST(ArgsArrayContextCoverageTest, invalid_layout_does_not_create_launch_context
     DumperContext dump;
     EXPECT_FALSE(shortParam->Save(".", dump, memInfo, false));
 }
+
+// 测试场景：元数据请求长度大于本次 hostArgs 中 tiling 的可读上界
+// 测试预期：只返回参数块内的真实字节，长度不足仍进入既有 adump 校验
+TEST_F(ArgsRawContextTest, oversized_tiling_request_returns_only_available_bytes)
+{
+    std::vector<uint8_t> hostArgs(3088);
+    std::iota(hostArgs.begin(), hostArgs.end(), uint8_t{0});
+    ArgsRawContext ctx(hostArgs.data(), hostArgs.size(), {{8, 48}, {32, 80}});
+    std::vector<uint8_t> tilingData(16392, 0xFF);
+    ASSERT_TRUE(ctx.GetTilingData(tilingData));
+    EXPECT_EQ(tilingData, (std::vector<uint8_t>(hostArgs.begin() + 80, hostArgs.end())));
+}
+
+// 测试场景：唯一 placeholder 的 addrOffset 为零，读取请求分别小于和等于剩余长度
+// 测试预期：使用该条目的 dataOffset，完整复制对应的原始字节
+TEST_F(ArgsRawContextTest, zero_address_offset_selects_real_placeholder)
+{
+    std::vector<uint8_t> hostArgs{1, 2, 3, 4, 5, 6};
+    ArgsRawContext ctx(hostArgs.data(), hostArgs.size(), {{0, 2}});
+    for (size_t requested : {2U, 4U}) {
+        std::vector<uint8_t> tilingData(requested);
+        ASSERT_TRUE(ctx.GetTilingData(tilingData));
+        EXPECT_EQ(tilingData, (std::vector<uint8_t>(hostArgs.begin() + 2, hostArgs.begin() + 2 + requested)));
+    }
+}
+
+// 测试场景：placeholder 偏移等于或大于参数块长度
+// 测试预期：找到 tiling 但返回空数据，不读取或落盘
+TEST_F(ArgsRawContextTest, tiling_offset_outside_args_has_no_readable_data)
+{
+    MOCKER(&DumpInputData).stubs().will(returnValue(true));
+    MOCKER(&DumpTilingData).expects(never());
+    std::vector<uint8_t> hostArgs(16, 0x42);
+    for (uint32_t offset : {16U, 17U, UINT32_MAX}) {
+        ArgsRawContext ctx(hostArgs.data(), hostArgs.size(), {{0, offset}});
+        std::vector<uint8_t> tilingData(8, 0xFF);
+        EXPECT_TRUE(ctx.GetTilingData(tilingData));
+        EXPECT_TRUE(tilingData.empty());
+        OpMemInfo memInfo;
+        memInfo.tilingDataSize = 8;
+        DumperContext dump;
+        EXPECT_TRUE(ctx.Save(".", dump, memInfo, false));
+    }
+}
+
+// 测试场景：空源指针、无 placeholder 或零长度请求
+// 测试预期：返回失败，不读取数据
+TEST_F(ArgsRawContextTest, missing_tiling_source_or_request_is_rejected)
+{
+    std::vector<uint8_t> hostArgs(16, 0x42);
+    ArgsRawContext nullArgs(nullptr, 16, {{0, 8}});
+    ArgsRawContext noPlaceholder(hostArgs.data(), hostArgs.size());
+    ArgsRawContext ctx(hostArgs.data(), hostArgs.size(), {{0, 8}});
+    std::vector<uint8_t> tilingData(8);
+    EXPECT_FALSE(nullArgs.GetTilingData(tilingData));
+    EXPECT_FALSE(noPlaceholder.GetTilingData(tilingData));
+    tilingData.clear();
+    EXPECT_FALSE(ctx.GetTilingData(tilingData));
+}
+
+// 测试场景：raw tiling 截短后送入 adump，元数据中的动态 shape 长度仍待更新
+// 测试预期：短数据被拒绝并清理动态 shape；完整数据仍可恢复真实输入长度
+TEST_F(ArgsRawContextTest, truncated_tiling_clears_dynamic_metadata_and_complete_data_restores_lengths)
+{
+    uint64_t inputLengths[] = {128};
+    constexpr uint64_t ATOMIC_INDEX = 7;
+    ArgsManager::Instance().AddAdumpInfo(ATOMIC_INDEX, {inputLengths, 1});
+    std::vector<uint8_t> hostArgs(24, 0);
+    std::memcpy(hostArgs.data() + 16, &ATOMIC_INDEX, sizeof(ATOMIC_INDEX));
+    ArgsRawContext ctx(hostArgs.data(), hostArgs.size(), {{0, 16}});
+    std::vector<uint8_t> tilingData(16);
+    ASSERT_TRUE(ctx.GetTilingData(tilingData));
+    ASSERT_EQ(tilingData.size(), sizeof(ATOMIC_INDEX));
+    OpMemInfo incomplete;
+    incomplete.tilingDataSize = 16;
+    incomplete.inputParamsAddrInfos.push_back({0x1000, 999});
+    UpdateInputSizeWithTilingData(tilingData, incomplete);
+    EXPECT_TRUE(incomplete.inputParamsAddrInfos.empty());
+    EXPECT_EQ(incomplete.tilingDataSize, 0U);
+
+    OpMemInfo complete;
+    complete.tilingDataSize = sizeof(ATOMIC_INDEX);
+    complete.inputParamsAddrInfos.push_back({0x1000, 999});
+    UpdateInputSizeWithTilingData(tilingData, complete);
+    ASSERT_EQ(complete.inputParamsAddrInfos.size(), 1U);
+    EXPECT_EQ(complete.inputParamsAddrInfos[0].length, 128U);
+}

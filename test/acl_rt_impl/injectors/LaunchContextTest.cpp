@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "mockcpp/mockcpp.hpp"
+#include "runtime/inject_helpers/ArgsRawContext.h"
 #include "runtime/inject_helpers/LaunchContext.h"
 #include "runtime/inject_helpers/KernelContext.h"
 #include "utils/FileSystem.h"
@@ -58,6 +59,36 @@ TEST_F(LaunchContextTest, mock_valid_input_then_test_get_context_method_expect_s
     ASSERT_EQ(launchCtx->GetLaunchId(), param.launchId);
     ASSERT_EQ(launchCtx->IsSink(), param.isSink);
 }
+
+// 测试场景：raw 参数有 tiling 占位但起点在参数块之外，并对照真正没有 tiling 的下发
+// 测试预期：越界时清掉待校正的动态输入长度；无 tiling 时保留静态输入长度
+TEST_F(LaunchContextTest, clears_dynamic_lengths_only_when_raw_tiling_is_unreadable)
+{
+    OpMemInfo parsedMemInfo;
+    parsedMemInfo.tilingDataSize = 8;
+    parsedMemInfo.inputParamsAddrInfos.push_back({0, 128});
+    MOCKER_CPP(&RegisterContext::ParseMetaData).expects(exactly(3))
+        .with(any(), outBound(parsedMemInfo))
+        .will(returnValue(true));
+    constexpr uint32_t ARGS_SIZE = 16;
+    std::vector<uint8_t> hostArgs(ARGS_SIZE);
+    const LaunchParam param{1, nullptr, false, 0};
+    for (uint32_t offset : {ARGS_SIZE, ARGS_SIZE + 1}) {
+        auto args = std::make_shared<ArgsRawContext>(hostArgs.data(), ARGS_SIZE,
+            std::vector<aclrtPlaceHolderInfo>{{0, offset}});
+        OpMemInfo memInfo;
+        LaunchContext(tilingFuncCtx_, args, param).UpdateOpMemInfoByAdump(memInfo);
+        EXPECT_TRUE(memInfo.inputParamsAddrInfos.empty()) << offset;
+        EXPECT_EQ(memInfo.tilingDataSize, 0U) << offset;
+    }
+
+    auto args = std::make_shared<ArgsRawContext>(hostArgs.data(), ARGS_SIZE);
+    OpMemInfo memInfo;
+    LaunchContext(tilingFuncCtx_, args, param).UpdateOpMemInfoByAdump(memInfo);
+    ASSERT_EQ(memInfo.inputParamsAddrInfos.size(), 1U);
+    EXPECT_EQ(memInfo.inputParamsAddrInfos[0].length, 128U);
+}
+
 TEST_F(LaunchContextTest, save_writes_binary_and_launch_parameters_from_the_same_context) {
     MOCKER(&ScanKernelSymbols).stubs().will(returnValue(true));
     MOCKER(&ElfLoader::LoadHeader).stubs().will(returnValue(true));

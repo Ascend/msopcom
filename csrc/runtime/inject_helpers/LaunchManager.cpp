@@ -50,6 +50,26 @@ std::unordered_map<aclrtStream, StreamInfo> LaunchManager::streamInfos_;
 thread_local uint32_t LaunchManager::simtUbDynamicSize_{0};
 thread_local bool LaunchManager::simtUbDynamicSizeKnown_{false};
 thread_local uint32_t LaunchManager::simtUbBound_{UB_BOUND_NONE};
+std::mutex LaunchManager::streamInfosMutex_;
+
+StreamInfo LaunchManager::GetStreamInfo(aclrtStream stm)
+{
+    std::lock_guard<std::mutex> guard(streamInfosMutex_);
+    // 在表锁内取快照，不把可被其他线程更新的表项引用带出锁
+    return streamInfos_[stm];
+}
+
+void LaunchManager::SetStreamBinded(aclrtStream stm, bool binded)
+{
+    std::lock_guard<std::mutex> guard(streamInfosMutex_);
+    streamInfos_[stm].binded = binded;
+}
+
+void LaunchManager::SetStreamSubscribed(aclrtStream stm, bool subscribed)
+{
+    std::lock_guard<std::mutex> guard(streamInfosMutex_);
+    streamInfos_[stm].subscribed = subscribed;
+}
 
 LaunchManager &LaunchManager::Local()
 {
@@ -85,7 +105,7 @@ LaunchContextSP LaunchManager::CreateContext(aclrtFuncHandle funcHandle, uint32_
     if (!argsContext || !funcCtx) {
         return nullptr;
     }
-    const bool isSink = GetOrCreateStreamInfo(stream).binded;
+    const bool isSink = GetStreamInfo(stream).binded;
     std::lock_guard<std::mutex> lock(contextsMutex_);
     LaunchParam param{blockDim, stream, isSink, contexts_.size(), cfg, {}};
     if (IsSanitizer()) {

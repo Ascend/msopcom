@@ -662,6 +662,9 @@ struct SanitizerConfig {
     char kernelName[KERNEL_NAME_MAX];
     char dumpPath[DUMP_PATH_MAX];
     uint32_t gmBufferGuardSize = GM_BUFFER_GUARD_DFT_SIZE;
+    // 进程内按匹配的 kernel 下发计数，count 为 0 表示不限
+    uint64_t launchSkip{0};
+    uint64_t launchCount{0};
 };
 
 enum class ResponseStatus : uint32_t { SUCCESS = 0, FAIL = 1000 };

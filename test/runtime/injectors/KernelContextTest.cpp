@@ -182,8 +182,7 @@ TEST_F(KernelContextTest, fake_sink_kernel_args_then_dump_kernel_args_expect_ret
     auto &inst = KernelContext::Instance();
     // add sink stream
     uint32_t stm{};
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(&stm);
-    streamInfo.binded = true;
+    LaunchManager::SetStreamBinded(&stm, true);
 
     // add launch
     rtArgsEx_t argsInfo{};
@@ -210,6 +209,24 @@ TEST_F(KernelContextTest, fake_sink_kernel_args_then_dump_kernel_args_expect_ret
     RemoveAll(tempOutput);
 }
 
+// 测试场景：CU-09，绑定状态写入后读取流表快照并修改快照副本
+// 测试预期：表内绑定状态不受副本修改影响，订阅状态可独立更新
+TEST_F(KernelContextTest, CU_09_stream_info_access_uses_snapshot_and_locked_updates)
+{
+    uint32_t stm{};
+    LaunchManager::SetStreamBinded(&stm, true);
+    auto snapshot = LaunchManager::GetStreamInfo(&stm);
+    ASSERT_TRUE(snapshot.binded);
+    snapshot.binded = false;
+    ASSERT_TRUE(LaunchManager::GetStreamInfo(&stm).binded);
+
+    LaunchManager::SetStreamSubscribed(&stm, true);
+    LaunchManager::SetStreamBinded(&stm, false);
+    snapshot = LaunchManager::GetStreamInfo(&stm);
+    ASSERT_FALSE(snapshot.binded);
+    ASSERT_TRUE(snapshot.subscribed);
+}
+
 TEST_F(KernelContextTest, fake_zero_length_sink_kernel_args_then_dump_kernel_args_expect_return_true)
 {
     string tempOutput = "temp_test_dir";
@@ -224,8 +241,7 @@ TEST_F(KernelContextTest, fake_zero_length_sink_kernel_args_then_dump_kernel_arg
     auto &inst = KernelContext::Instance();
     // add sink stream
     uint32_t stm{};
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(&stm);
-    streamInfo.binded = true;
+    LaunchManager::SetStreamBinded(&stm, true);
 
     // add launch
     rtArgsEx_t argsInfo{};
@@ -904,8 +920,7 @@ TEST_F(KernelContextTest, mock_rt_report_then_repeat_subscribe_expect_ok)
     uint64_t stm{};
     auto &inst = KernelContext::Instance();
     ASSERT_TRUE(inst.GetDeviceContext().SubscribeReport(&stm));
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(&stm);
-    ASSERT_TRUE(streamInfo.subscribed);
+    ASSERT_TRUE(LaunchManager::GetStreamInfo(&stm).subscribed);
     ASSERT_TRUE(inst.GetDeviceContext().SubscribeReport(&stm));
 }
 

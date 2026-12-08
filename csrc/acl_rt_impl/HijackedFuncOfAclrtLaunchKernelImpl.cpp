@@ -79,7 +79,7 @@ bool HijackedFuncOfAclrtLaunchKernelImpl::InitParam(aclrtFuncHandle funcHandle, 
     }
     funcCtx_ = launchCtx_->GetFuncContext();
     regId_ = funcCtx_->GetRegisterContext()->GetRegisterId();
-    isSink_ = LaunchManager::GetOrCreateStreamInfo(stream).binded;
+    isSink_ = LaunchManager::GetStreamInfo(stream).binded;
     if (IsOpProf()) {
         profObj_ = std::make_shared<ProfDataCollect>(launchCtx_);
     }
@@ -172,13 +172,14 @@ void HijackedFuncOfAclrtLaunchKernelImpl::SanitizerPre()
     BindSigIntHandler();
 
     std::string kernelName = launchCtx_->GetFuncContext()->GetKernelName();
-    skipSanitizer_ = SkipSanitizer(kernelName);
+    skipSanitizer_ = SkipSanitizerLaunch(kernelName, stream_, isSink_);
     DevMemManager::Instance().SetSkipKernelFlag(this->skipSanitizer_);
     if (!skipSanitizer_) {
         if (isSink_) { return; }
         ReportKernelSummary(launchCtx_);
         ReportKernelBinary(launchCtx_->GetFuncContext()->GetRegisterContext());
     }
+    // 跳过时仍沿用基线的轻量记录区补参，不按静态插桩与否区分
     memInfo_ = InitSanitizerLaunch(blockDim_, &launchCtx_->GetRecordParams());
     if (memInfo_ == nullptr) {
         return;
@@ -192,7 +193,8 @@ void HijackedFuncOfAclrtLaunchKernelImpl::SanitizerPre()
     auto argsRawCtx = std::static_pointer_cast<ArgsRawContext>(argsCtx);
     argsData_ = argsRawCtx->GetArgs();
     argsSize_ = argsRawCtx->GetArgsSize();
-    auto newFuncCtx = RunDBITask(launchCtx_);
+    // 次数窗口跳过名称命中的下发时，DBI 的名称过滤不能代替本次决定
+    auto newFuncCtx = skipSanitizer_ ? nullptr : RunDBITask(launchCtx_);
     // 似乎动态插桩的argsHandle不需要更新funcHandle也能行，先这样吧
     if (newFuncCtx) {
         funcCtx_ = newFuncCtx;
@@ -247,6 +249,13 @@ void HijackedFuncOfAclrtLaunchKernelImpl::Pre(aclrtFuncHandle funcHandle, uint32
 aclError HijackedFuncOfAclrtLaunchKernelImpl::Call(aclrtFuncHandle funcHandle, uint32_t blockDim, const void *argsData,
                                                    size_t argsSize, aclrtStream stream)
 {
+    SanitizerLaunchGuard launchGuard;
+    if (launchGuard.ShouldBypass()) {
+        if (originfunc_ == nullptr) {
+            return EmptyFunc();
+        }
+        return originfunc_(funcHandle, blockDim, argsData, argsSize, stream);
+    }
     Pre(funcHandle, blockDim, argsData, argsSize, stream);
     if (originfunc_ == nullptr) {
         ERROR_LOG("%s Hijacked func pointer is nullptr.", __FUNCTION__);

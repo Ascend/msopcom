@@ -77,10 +77,16 @@ public:
 #if defined (__BUILD_TESTS__)
     void Clear()
     {
-        contexts_.clear();
-        atomicIndexToAddr_.clear();
+        {
+            std::lock_guard<std::mutex> lock(contextsMtx_);
+            contexts_.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(adumpInfoMtx_);
+            atomicIndexToAddr_.clear();
+            latestAtomicIndex_ = 0;
+        }
         isThroughAdump_ = true;
-        latestAtomicIndex_ = 0;
     }
 #endif
 
@@ -93,6 +99,7 @@ private:
 
 private:
     std::unordered_map<aclrtArgsHandle, ArgsContextSP> contexts_;
+    mutable std::mutex contextsMtx_; // 保护进程级参数上下文表在跨卡多线程下发时的读写
     std::unordered_map<uint64_t, AdumpInfo> atomicIndexToAddr_;
     uint64_t latestAtomicIndex_{0};
     mutable std::mutex adumpInfoMtx_;

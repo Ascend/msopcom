@@ -119,7 +119,7 @@ void HijackedFuncOfKernelLaunchWithFlagV2::SanitizerPre()
     BindSigIntHandler();
 
     std::string kernelName = KernelContext::Instance().GetLaunchName();
-    this->skipSanitizer_ = SkipSanitizer(kernelName);
+    this->skipSanitizer_ = SkipSanitizerLaunch(kernelName, stm_, isSink_);
     DevMemManager::Instance().SetSkipKernelFlag(this->skipSanitizer_);
     if (!this->skipSanitizer_) {
         if (isSink_) { return; }
@@ -294,6 +294,13 @@ bool HijackedFuncOfKernelLaunchWithFlagV2::PrepareDbiTask(ProfDBIType mode, uint
 rtError_t HijackedFuncOfKernelLaunchWithFlagV2::Call(const void *stubFunc, uint32_t blockDim, rtArgsEx_t *argsInfo,
     rtSmDesc_t *smDesc, rtStream_t stm, uint32_t flags, const rtTaskCfgInfo_t *cfgInfo)
 {
+    SanitizerLaunchGuard launchGuard;
+    if (launchGuard.ShouldBypass()) {
+        if (originfunc_ == nullptr) {
+            return RT_ERROR_RESERVED;
+        }
+        return originfunc_(stubFunc, blockDim, argsInfo, smDesc, stm, flags, cfgInfo);
+    }
     Pre(stubFunc, blockDim, argsInfo, smDesc, stm, flags, cfgInfo);
     if (this->originfunc_ == nullptr) {
         ERROR_LOG("HijackedFuncOfKernelLaunchWithFlagV2 Hijacked func pointer is nullptr.");

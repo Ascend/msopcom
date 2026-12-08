@@ -16,7 +16,13 @@
 
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <future>
+#include <thread>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <cstring>
 #include <random>
 #include <string>
@@ -24,6 +30,7 @@
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "core/Communication.h"
 #include "core/DomainSocket.h"
+#include "core/FuncSelector.h"
 #include "core/HijackedLayerManager.h"
 #include "core/LocalProcess.h"
 #include "acl.h"
@@ -133,7 +140,6 @@ aclError GetDeviceOriginStub(int32_t *devId)
 }
 
 std::string g_finalizedPacket;
-std::array<uint8_t, sizeof(Register)> g_finalizedRegisters{};
 const void *g_hostInfoSource = nullptr;
 size_t g_hostInfoCopied = 0;
 size_t g_deviceToHostCopyCount = 0;
@@ -149,9 +155,6 @@ aclError CopyFinalizeRecord(void *dst, size_t destMax, const void *src, size_t c
         g_hostInfoCopied = count;
     }
     std::memcpy(dst, src, count);
-    if (kind == ACL_MEMCPY_HOST_TO_HOST && count >= g_finalizedRegisters.size()) {
-        std::memcpy(g_finalizedRegisters.data(), dst, g_finalizedRegisters.size());
-    }
     return ACL_SUCCESS;
 }
 
@@ -336,8 +339,8 @@ TEST_F(InstrReportTest, finalize_preserves_registers_and_includes_written_instru
         SanitizerLaunchFinalize finalize;
         finalize.Init(record.data(), 1);
         finalize.Process();
-        EXPECT_EQ(std::memcmp(g_finalizedRegisters.data(),
-            record.data() + offsetof(RecordGlobalHeadImpl, registers), sizeof(Register)), 0);
+        EXPECT_NE(g_finalizedPacket.find(std::string(sizeof(Register), static_cast<char>(0x5A))),
+            std::string::npos);
         EXPECT_GT(g_finalizedPacket.size(), sizeof(RecordGlobalHead) + sizeof(RecordBlockHead));
         if (withInstructions) {
             EXPECT_NE(g_finalizedPacket.find(std::string(16, static_cast<char>(0x7B))), std::string::npos);
@@ -623,3 +626,116 @@ TEST_F(InstrReportTest, non_simt_launch_stack_in_call_stack_expect_false)
     ASSERT_TRUE(layerMgr.InCallStack("aclrtLaunchKernelImpl"));
     layerMgr.Pop();
 }
+
+namespace {
+
+class LaunchFilterDeathTest : public InstrReportTest {
+public:
+    void SetUp() override
+    {
+        InstrReportTest::SetUp();
+        // Re-exec so every test, including a shuffled repeat, starts with a fresh process counter.
+        ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    }
+};
+
+bool CheckLaunchDecisions(uint64_t skip, uint64_t count,
+    std::initializer_list<std::pair<const char *, bool>> decisions)
+{
+    SanitizerConfig config{};
+    config.launchSkip = skip;
+    config.launchCount = count;
+    std::strcpy(config.kernelName, "target");
+    MOCKER(&SanitizerConfigManager::GetConfig).stubs().will(returnValue(config));
+    for (const auto &decision : decisions) {
+        if (SkipSanitizerLaunch(decision.first, nullptr, false) != decision.second) {
+            return false;
+        }
+    }
+    return true;
+}
+
+TEST_F(LaunchFilterDeathTest, CU_01_skip_only_ignores_other_kernel_names)
+{
+    EXPECT_EXIT(std::_Exit(CheckLaunchDecisions(1, 0,
+        {{"target", true}, {"other", true}, {"target", false}, {"target", false}}) ? 0 : 1),
+        testing::ExitedWithCode(0), "");
+}
+
+TEST_F(LaunchFilterDeathTest, CU_02_count_only_stops_at_limit)
+{
+    EXPECT_EXIT(std::_Exit(CheckLaunchDecisions(0, 2,
+        {{"target", false}, {"target", false}, {"target", true}}) ? 0 : 1),
+        testing::ExitedWithCode(0), "");
+}
+
+TEST_F(LaunchFilterDeathTest, CU_03_skip_and_count_select_only_the_window)
+{
+    EXPECT_EXIT(std::_Exit(CheckLaunchDecisions(1, 1,
+        {{"target", true}, {"target", false}, {"other", true}, {"target", true}}) ? 0 : 1),
+        testing::ExitedWithCode(0), "");
+}
+
+TEST_F(LaunchFilterDeathTest, CU_04_parallel_threads_share_one_window)
+{
+    EXPECT_EXIT(([] {
+        SanitizerConfig config{};
+        config.launchSkip = 64;
+        config.launchCount = 1;
+        MOCKER(&SanitizerConfigManager::GetConfig).stubs().will(returnValue(config));
+        std::promise<void> release;
+        auto start = release.get_future().share();
+        std::array<std::array<uint64_t, 32>, 2> ordinals{};
+        auto work = [&](size_t i) {
+            start.wait();
+            for (auto &ordinal : ordinals[i]) {
+                ordinal = LocalProcess::ReserveSanitizerLaunchOrdinal();
+            }
+        };
+        std::thread first(work, 0);
+        std::thread second(work, 1);
+        release.set_value();
+        first.join();
+        second.join();
+        std::vector<uint64_t> sorted(ordinals[0].begin(), ordinals[0].end());
+        sorted.insert(sorted.end(), ordinals[1].begin(), ordinals[1].end());
+        std::sort(sorted.begin(), sorted.end());
+        for (size_t i = 0; i < sorted.size(); ++i) {
+            if (sorted[i] != i + 1) {
+                std::_Exit(1);
+            }
+        }
+        // The real filter must continue after all ordinals already submitted by both threads.
+        std::_Exit(!SkipSanitizerLaunch("target", nullptr, false) &&
+            SkipSanitizerLaunch("target", nullptr, false) ? 0 : 1);
+    }()), testing::ExitedWithCode(0), "");
+}
+
+aclError GetDeviceZero(int32_t *device)
+{
+    *device = 0;
+    return ACL_SUCCESS;
+}
+
+TEST_F(LaunchFilterDeathTest, CU_12_fork_child_is_rejected_before_waiting_for_parent_launch_lock)
+{
+    EXPECT_EXIT(([] {
+        FuncSelector::Instance().Set(ToolType::SANITIZER);
+        MOCKER(&aclrtGetDeviceImplOrigin).stubs().will(invoke(GetDeviceZero));
+        SanitizerLaunchGuard parent;
+        if (parent.ShouldBypass() || LocalProcess::ReserveSanitizerLaunchOrdinal() != 1) {
+            std::_Exit(2);
+        }
+        const pid_t child = fork();
+        if (child == 0) {
+            alarm(3);
+            SanitizerLaunchGuard inherited;
+            std::_Exit(3);
+        }
+        int status = 0;
+        const bool rejected = child > 0 && waitpid(child, &status, 0) == child &&
+            WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE;
+        std::_Exit(rejected && LocalProcess::ReserveSanitizerLaunchOrdinal() == 2 ? 0 : 4);
+    }()), testing::ExitedWithCode(0), "forked child cannot reuse device connections inherited");
+}
+} // namespace

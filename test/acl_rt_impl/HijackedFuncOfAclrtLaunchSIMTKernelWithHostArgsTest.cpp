@@ -219,7 +219,7 @@ TEST_F(HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsTest, sanitizer_pre_expect
     g_sectionOrder.Reset();
 
     MOCKER(&BindSigIntHandler).stubs();
-    MOCKER(&SkipSanitizer).stubs().will(returnValue(false));
+    MOCKER(&SkipSanitizerLaunch).stubs().will(returnValue(false));
     MOCKER(&ReportKernelSummary, void(*)(LaunchContextSP)).stubs();
     MOCKER(&aclrtGetDeviceImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
     MOCKER(&LocalDevice::Notify).stubs().will(returnValue(0));

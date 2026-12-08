@@ -25,6 +25,5 @@ HijackedFuncOfAclmdlRICaptureBeginImpl::HijackedFuncOfAclmdlRICaptureBeginImpl()
 
 void HijackedFuncOfAclmdlRICaptureBeginImpl::Pre(aclrtStream stream, aclmdlRICaptureMode mode)
 {
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(stream);
-    streamInfo.binded = true;
+    LaunchManager::SetStreamBinded(stream, true);
 }

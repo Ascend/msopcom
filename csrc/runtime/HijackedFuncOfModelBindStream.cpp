@@ -24,6 +24,5 @@ HijackedFuncOfModelBindStream::HijackedFuncOfModelBindStream()
 
 void HijackedFuncOfModelBindStream::Pre(rtModel_t mdl, rtStream_t stm, uint32_t flag)
 {
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(stm);
-    streamInfo.binded = true;
+    LaunchManager::SetStreamBinded(stm, true);
 }

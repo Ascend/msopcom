@@ -28,6 +28,7 @@
 #include "KernelMatcher.h"
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "core/HijackedLayerManager.h"
+#include "core/FuncSelector.h"
 #include "FuncContext.h"
 #include "LaunchContext.h"
 #include "LaunchManager.h"
@@ -45,6 +46,17 @@
 #include "utils/Ustring.h"
 
 namespace {
+
+// 当前 Host 线程持有的外层下发保护对应的设备号；取锁后、原始下发前设置，不表示 kernel 已下发
+// 此标记不区分 kernel 名称；其他线程有自己的标记，同卡下发仍需等待设备锁
+thread_local int32_t g_sanitizerLaunchDevice = -1;
+
+bool MatchSanitizerName(const SanitizerConfig &config, const std::string &kernelName)
+{
+    KernelMatcher::Config matchConfig{};
+    matchConfig.kernelName = config.kernelName;
+    return KernelMatcher(matchConfig).Match(0, kernelName);
+}
 
 inline bool CheckBlockDimValid(uint64_t blockDim)
 {
@@ -114,15 +126,64 @@ bool SkipSanitizer(std::string const &kernelName)
 {
     // 使用工具侧传过来的 KernelName 判断是否需要跳过当前的 kernel 检测
     SanitizerConfig const &sanitizerConfig = SanitizerConfigManager::Instance().GetConfig();
-    KernelMatcher::Config matchConfig {};
-    matchConfig.kernelName = sanitizerConfig.kernelName;
-    bool skipSanitizer = !KernelMatcher(matchConfig).Match(0, kernelName);
+    bool skipSanitizer = !MatchSanitizerName(sanitizerConfig, kernelName);
     if (skipSanitizer) {
         DEBUG_LOG("skip sanitizer for kernel name: %s", kernelName.c_str());
     } else {
         DEBUG_LOG("do sanitizer for kernel name: %s", kernelName.c_str());
     }
     return skipSanitizer;
+}
+
+bool SkipSanitizerLaunch(std::string const &kernelName, aclrtStream stream, bool isSink)
+{
+    LocalProcess::CheckProcessOwner();
+    const auto &config = SanitizerConfigManager::Instance().GetConfig();
+    bool skip = !MatchSanitizerName(config, kernelName);
+    uint64_t ordinal = 0;
+    // 窗口只数名称命中的普通下发；下沉和未启用窗口时仍只按名称筛选
+    if (!skip && !isSink && (config.launchSkip != 0 || config.launchCount != 0)) {
+        ordinal = LocalProcess::ReserveSanitizerLaunchOrdinal();
+        // 先排除跳过区间，再用减法判断上限，避免无符号下溢或 skip + count 溢出
+        skip = ordinal == 0 || ordinal <= config.launchSkip ||
+               (config.launchCount != 0 && ordinal - config.launchSkip > config.launchCount);
+    }
+    DEBUG_LOG("Sanitizer launch filter: pid=%d device=%d stream=%p kernel=%s ordinal=%lu decision=%s",
+        static_cast<int>(getpid()), g_sanitizerLaunchDevice, stream, ToSafeString(kernelName).c_str(),
+        ordinal, skip ? "skip" : "detect");
+    return skip;
+}
+
+SanitizerLaunchGuard::SanitizerLaunchGuard()
+{
+    if (!IsSanitizer()) {
+        return;
+    }
+    LocalProcess::CheckProcessOwner();
+    // 例如 ACL 内部再次进入 Runtime 钩子：内层用外层传入的参数照常下发，不丢弃也不留待以后检测
+    // 是否检测由外层对同一次下发决定；内层不重复补参、取号或获取不可重入的设备锁
+    if (g_sanitizerLaunchDevice >= 0) {
+        bypass_ = true;
+        return;
+    }
+    int32_t deviceId = -1;
+    if (aclrtGetDeviceImplOrigin(&deviceId) != ACL_SUCCESS || deviceId < 0) {
+        WARN_LOG("Skip sanitizer launch detection: cannot determine the Runtime device.");
+        bypass_ = true;
+        return;
+    }
+    // 在读取和更新下发上下文之前取锁；持有到外层 Call 返回，覆盖同步、回传和收尾
+    lock_ = LocalProcess::LockSanitizerLaunch(deviceId);
+    g_sanitizerLaunchDevice = deviceId;
+}
+
+SanitizerLaunchGuard::~SanitizerLaunchGuard()
+{
+    if (lock_.owns_lock()) {
+        // 只有拿锁的外层负责复位；嵌套直通不能清掉外层状态
+        DevMemManager::Instance().SetSkipKernelFlag(false);
+        g_sanitizerLaunchDevice = -1;
+    }
 }
 
 std::string GetTargetArchName(const FuncContextSP &funcCtx)

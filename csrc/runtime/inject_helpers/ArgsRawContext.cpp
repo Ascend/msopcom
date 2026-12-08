@@ -15,6 +15,7 @@
  * ------------------------------------------------------------------------- */
 
 #include "ArgsRawContext.h"
+#include <algorithm>
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "utils/Numeric.h"
 #include "utils/InjectLogger.h"
@@ -23,21 +24,35 @@ using namespace std;
 bool ArgsRawContext::GetTilingData(std::vector<uint8_t> &data) const
 {
     // we do not know tiling data size, it store in meta section
-    if (placeHolderArray_.empty() || data.empty()) {
+    if (args_ == nullptr || placeHolderArray_.empty() || data.empty()) {
         DEBUG_LOG("placeHolderArray_ size=%lu, tiling_data_size=%lu", placeHolderArray_.size(), data.size());
         return false;
     }
-    // 最后一个 placeholder 对应的 dataOffset 处保存的是 tilingData
-    aclrtPlaceHolderInfo tilingInfo{};
+    // tiling 位于参数布局最后一个占位符；按 addrOffset 找，不依赖数组顺序
+    // 从真实首项起比较，以免唯一占位符的 addrOffset 为 0 时漏掉它的 dataOffset
+    aclrtPlaceHolderInfo tilingInfo = placeHolderArray_.front();
     for (auto const &placeholder : placeHolderArray_) {
         if (placeholder.addrOffset > tilingInfo.addrOffset) {
             tilingInfo.addrOffset = placeholder.addrOffset;
             tilingInfo.dataOffset = placeholder.dataOffset;
         }
     }
+    if (tilingInfo.dataOffset >= argsSize_) {
+        ERROR_LOG("Tiling data offset %u is outside args size %u", tilingInfo.dataOffset, argsSize_);
+        // 找到了 tiling 但没有可读数据，交给 adump 按短数据清理动态 shape
+        data.clear();
+        return true;
+    }
+    // 元数据长度不保证落在本次参数块内；只返回可读数据，让 adump 拒绝不完整的 tiling
+    const size_t availableSize = argsSize_ - tilingInfo.dataOffset;
+    const size_t copySize = std::min(data.size(), availableSize);
+    if (copySize < data.size()) {
+        INFO_LOG("Tiling data truncated: requested=%zu, available=%zu, offset=%u",
+            data.size(), availableSize, tilingInfo.dataOffset);
+    }
     const uint8_t *buff = static_cast<const uint8_t *>(args_);
     const uint8_t *tilingData = buff + tilingInfo.dataOffset;
-    data.assign(tilingData, tilingData + data.size());
+    data.assign(tilingData, tilingData + copySize);
     return true;
 }
 
@@ -167,8 +182,8 @@ bool ArgsRawContext::Save(const std::string &outputPath, DumperContext &config, 
     std::vector<uint8_t> tilingData;
     tilingData.resize(memInfo.tilingDataSize);
     return DumpInputData(outputPath, memInfo.inputParamsAddrInfos, config) &&
-           // 如果有 tiling data，tiling data dump 需要成功
-           (!GetTilingData(tilingData) || DumpTilingData(outputPath, tilingData, config));
+           // 找不到 tiling 或无可读数据时不落盘
+           (!GetTilingData(tilingData) || tilingData.empty() || DumpTilingData(outputPath, tilingData, config));
 }
 
 ArgsContextSP ArgsRawContext::Clone(void) const

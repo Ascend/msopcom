@@ -815,7 +815,7 @@ void KernelContext::DeviceContext::AddLaunchEvent(const StubFunc *stubFunc, Stub
     if (!GetPcStartAddr(StubFuncArgs{stubFunc, nullptr}, pcStartAddr)) {
         WARN_LOG("get pc start addr by stub func failed. pc start addr will fallback to 0");
     }
-    auto stmInfo = LaunchManager::GetOrCreateStreamInfo(stm);
+    const auto stmInfo = LaunchManager::GetStreamInfo(stm);
     rtArgsEx_t argsInfoCopy{};
     if (argsInfo) {
         argsInfoCopy = *argsInfo;
@@ -840,7 +840,7 @@ void KernelContext::DeviceContext::AddLaunchEvent(const KernelHandle *hdl, uint6
     if (!GetPcStartAddr(KernelHandleArgs{hdl, nullptr, tilingKey}, pcStartAddr)) {
         WARN_LOG("get pc start addr by handle failed. pc start addr will fallback to 0");
     }
-    auto stmInfo = LaunchManager::GetOrCreateStreamInfo(stm);
+    const auto stmInfo = LaunchManager::GetStreamInfo(stm);
     rtArgsEx_t argsInfoCopy{};
     if (argsInfo) {
         argsInfoCopy = *argsInfo;
@@ -1057,8 +1057,7 @@ void KernelContext::DeviceContext::ListenCallbackTask(int32_t devId)
 
 bool KernelContext::DeviceContext::SubscribeReport(rtStream_t stm)
 {
-    auto &streamInfo = LaunchManager::GetOrCreateStreamInfo(stm);
-    if (streamInfo.subscribed) {
+    if (LaunchManager::GetStreamInfo(stm).subscribed) {
         return true;
     }
     stopListen_ = false;
@@ -1077,7 +1076,7 @@ bool KernelContext::DeviceContext::SubscribeReport(rtStream_t stm)
         return false;
     }
     DEBUG_LOG("Subscribe report success.");
-    streamInfo.subscribed = true;
+    LaunchManager::SetStreamSubscribed(stm, true);
     return true;
 }
 

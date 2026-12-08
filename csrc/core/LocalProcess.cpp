@@ -84,6 +84,32 @@ void LocalProcess::CheckProcessOwner() {
     }
 }
 
+std::unique_lock<std::mutex> LocalProcess::LockSanitizerLaunch(int32_t deviceId)
+{
+    CheckProcessOwner();
+    auto &state = State();
+    std::unique_lock<std::mutex> tableLock(state.devicesMutex);
+    auto &launchLock = state.sanitizerLaunchLocks[deviceId];
+    // 设备锁表项在进程内不删除；等待某张卡的锁时不能占住查表锁，否则会挡住其他卡
+    tableLock.unlock();
+    // 把持锁状态交给外层下发，防止同卡另一线程在本次摘要和记录回传之间切换当前算子
+    return std::unique_lock<std::mutex>(launchLock);
+}
+
+uint64_t LocalProcess::ReserveSanitizerLaunchOrdinal()
+{
+    CheckProcessOwner();
+    auto &counter = State().sanitizerLaunchCount;
+    // 这里仅分配不重复的次数序号，不用计数器发布其他状态
+    auto current = counter.load(std::memory_order_relaxed);
+    while (current != std::numeric_limits<uint64_t>::max()) {
+        if (counter.compare_exchange_weak(current, current + 1, std::memory_order_relaxed)) {
+            return current + 1;
+        }
+    }
+    return 0;
+}
+
 // 为设备业务包原子保留进程级编号；fork 后拒绝复用父进程的编号源。
 uint64_t LocalProcess::ReserveOrderId() {
     auto &state = State();
