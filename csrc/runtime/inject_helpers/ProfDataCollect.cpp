@@ -334,7 +334,7 @@ DataCollect::DataCollect(
         outputPath_ = GetEnv(MSOPPROF_OUTPUT_DUMP_PATH_ENV);
     } else {
         const auto stream = ctx ? ctx->GetLaunchParam().stream : legacyStream;
-        if (!ProfConfig::Instance().IsSimulator()) {
+        if (ProfConfig::Instance().IsDeviceKernelReplay()) {
             streamId_ = DeviceContext::GetStreamId(stream, ctx != nullptr);
         }
         outputPath_ = ProfConfig::Instance().GetOutputPathFromRemote(kernelName_, devId, streamId_);

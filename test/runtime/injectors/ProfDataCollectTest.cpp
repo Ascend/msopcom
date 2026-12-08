@@ -1560,3 +1560,57 @@ TEST_F(ProfDataCollectTest, get_stream_id_supports_default_explicit_and_failure)
     EXPECT_EQ(DeviceContext::GetStreamId(nullptr, false), -1);
     EXPECT_EQ(DeviceContext::GetStreamId(&dummyStream, true), -1);
 }
+
+TEST_F(ProfDataCollectTest, skip_stream_id_outside_device_kernel_replay) {
+    static int32_t capturedStreamId = 999;
+    static std::string nextOutputPath;
+    struct PathSpy {
+        static std::string GetOutputPath(ProfConfig *, const std::string &, int32_t, int32_t streamId) {
+            capturedStreamId = streamId;
+            return nextOutputPath;
+        }
+    };
+
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(0));
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    DeviceContext::Local().SetSocVersion("Ascend910B4");
+    ProfConfig::Instance().Init(MessageOfProfConfig{});
+    MOCKER(&DeviceContext::GetRunningDeviceId).stubs().will(returnValue(0));
+
+    // range 重放：不查询捕获流号，向远端传 streamId = -1，且 op_basic_info.txt 不写 Stream Id
+    capturedStreamId = 999;
+    nextOutputPath = path_;
+    ProfConfig::Instance().isRangeReplay_ = true;
+    MOCKER(&DeviceContext::GetStreamId).expects(never()).will(returnValue(41));
+    MOCKER(&ProfConfig::GetOutputPathFromRemote).expects(once()).will(invoke(&PathSpy::GetOutputPath));
+    MOCKER(aclmdlRICaptureBeginImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
+    {
+        ProfDataCollect rangeCollect(static_cast<rtStream_t>(nullptr), "RangeAdd");
+        EXPECT_EQ(capturedStreamId, -1);
+        EXPECT_TRUE(rangeCollect.ProfData(nullptr, [] { return true; }));
+        std::ifstream infoFile(JoinPath({path_, "op_basic_info.txt"}));
+        std::string content((std::istreambuf_iterator<char>(infoFile)), std::istreambuf_iterator<char>());
+        EXPECT_NE(content.find("Op Name=RangeAdd\n"), std::string::npos);
+        EXPECT_EQ(content.find("Stream Id="), std::string::npos);
+    }
+    ProfDataCollect::ResetRangeConfig(std::this_thread::get_id());
+    ProfConfig::Instance().isRangeReplay_ = false;
+
+    // application 重放：同样不查询流号，向远端传 streamId = -1
+    GlobalMockObject::verify();
+    capturedStreamId = 999;
+    nextOutputPath.clear();
+    MOCKER(&LocalProcess::Notify).stubs().will(returnValue(0));
+    MOCKER(&DomainSocketClient::Connect).stubs().will(returnValue(true));
+    MOCKER(&DeviceContext::GetRunningDeviceId).stubs().will(returnValue(0));
+    ProfConfig::Instance().isAppReplay_ = true;
+    MOCKER(&DeviceContext::GetStreamId).expects(never()).will(returnValue(41));
+    MOCKER(&ProfConfig::GetOutputPathFromRemote).expects(once()).will(invoke(&PathSpy::GetOutputPath));
+    {
+        ProfDataCollect appCollect(static_cast<rtStream_t>(nullptr), "AppAdd");
+        EXPECT_EQ(capturedStreamId, -1);
+        EXPECT_FALSE(appCollect.IsNeedProf());
+    }
+    ProfConfig::Instance().isAppReplay_ = false;
+    ProfConfig::Instance().Init(MessageOfProfConfig{});
+}
