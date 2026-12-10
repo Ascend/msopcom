@@ -161,29 +161,33 @@ struct InstrProfChnInfo {
 
 class ProfTaskOfA5 : public ProfTask {
 public:
-    ProfTaskOfA5(const MessageOfProfConfig &profTaskConfig, uint32_t deviceId)
+    ProfTaskOfA5(const MessageOfProfConfig &profTaskConfig, uint32_t deviceId, bool includeAiv1 = true)
         : ProfTask(profTaskConfig, deviceId)
     {
         instrProfChn_ = {
             {InstrChannel::GROUP0_AIC, {InstrProfGrpType::AIC, InstrProfGrpId::GROUP0}},
             {InstrChannel::GROUP0_AIV0, {InstrProfGrpType::AIV0, InstrProfGrpId::GROUP0}},
-            {InstrChannel::GROUP0_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP0}},
             {InstrChannel::GROUP1_AIC, {InstrProfGrpType::AIC, InstrProfGrpId::GROUP1}},
             {InstrChannel::GROUP1_AIV0, {InstrProfGrpType::AIV0, InstrProfGrpId::GROUP1}},
-            {InstrChannel::GROUP1_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP1}},
             {InstrChannel::GROUP2_AIC, {InstrProfGrpType::AIC, InstrProfGrpId::GROUP2}},
             {InstrChannel::GROUP2_AIV0, {InstrProfGrpType::AIV0, InstrProfGrpId::GROUP2}},
-            {InstrChannel::GROUP2_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP2}},
             {InstrChannel::GROUP3_AIC, {InstrProfGrpType::AIC, InstrProfGrpId::GROUP3}},
             {InstrChannel::GROUP3_AIV0, {InstrProfGrpType::AIV0, InstrProfGrpId::GROUP3}},
-            {InstrChannel::GROUP3_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP3}},
             {InstrChannel::GROUP4_AIC, {InstrProfGrpType::AIC, InstrProfGrpId::GROUP4}},
             {InstrChannel::GROUP4_AIV0, {InstrProfGrpType::AIV0, InstrProfGrpId::GROUP4}},
-            {InstrChannel::GROUP4_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP4}},
             {InstrChannel::GROUP5_AIC, {InstrProfGrpType::AIC, InstrProfGrpId::GROUP5}},
             {InstrChannel::GROUP5_AIV0, {InstrProfGrpType::AIV0, InstrProfGrpId::GROUP5}},
-            {InstrChannel::GROUP5_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP5}},
         };
+        if (includeAiv1) {
+            instrProfChn_.insert({
+                {InstrChannel::GROUP0_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP0}},
+                {InstrChannel::GROUP1_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP1}},
+                {InstrChannel::GROUP2_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP2}},
+                {InstrChannel::GROUP3_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP3}},
+                {InstrChannel::GROUP4_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP4}},
+                {InstrChannel::GROUP5_AIV1, {InstrProfGrpType::AIV1, InstrProfGrpId::GROUP5}},
+            });
+        }
     }
     bool Start(uint32_t replayCount, bool hasSimt) override;
     void Stop() override;
@@ -1030,7 +1034,8 @@ std::unique_ptr<ProfTask> ProfTaskFactory::Create()
         taskPtr = std::unique_ptr<ProfTaskOfA5>{
             new ProfTaskOfA5(ProfConfig::Instance().GetConfig(), deviceId)};
     } else if (StartsWith(socVersion, "Ascend960")) {
-        taskPtr = std::unique_ptr<ProfTaskOfA5>{new ProfTaskOfA5(ProfConfig::Instance().GetConfig(), deviceId)};
+        // A6 has one Vector core, so collect only AIC and AIV0 channels.
+        taskPtr = std::unique_ptr<ProfTaskOfA5>{new ProfTaskOfA5(ProfConfig::Instance().GetConfig(), deviceId, false)};
     } else {
         taskPtr = std::unique_ptr<ProfTask>{
             new ProfTaskOf910B(ProfConfig::Instance().GetConfig(), deviceId)};

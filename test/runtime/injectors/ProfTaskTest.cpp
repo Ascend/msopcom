@@ -333,6 +333,60 @@ TEST(ProfTask, prof_task_channel_read_write_success)
     GlobalMockObject::verify();
 }
 
+TEST(ProfTask, instr_prof_channels_follow_a5_a6_vector_core_topology)
+{
+    const std::vector<std::pair<std::string, std::vector<InstrChannel>>> platformChannels = {
+        {"Ascend950PR_9589",
+            {InstrChannel::GROUP0_AIC, InstrChannel::GROUP0_AIV0, InstrChannel::GROUP0_AIV1, InstrChannel::GROUP1_AIC,
+                InstrChannel::GROUP1_AIV0, InstrChannel::GROUP1_AIV1, InstrChannel::GROUP2_AIC,
+                InstrChannel::GROUP2_AIV0, InstrChannel::GROUP2_AIV1, InstrChannel::GROUP3_AIC,
+                InstrChannel::GROUP3_AIV0, InstrChannel::GROUP3_AIV1, InstrChannel::GROUP4_AIC,
+                InstrChannel::GROUP4_AIV0, InstrChannel::GROUP4_AIV1, InstrChannel::GROUP5_AIC,
+                InstrChannel::GROUP5_AIV0, InstrChannel::GROUP5_AIV1}},
+        {"Ascend960DT_966B8",
+            {InstrChannel::GROUP0_AIC, InstrChannel::GROUP0_AIV0, InstrChannel::GROUP1_AIC, InstrChannel::GROUP1_AIV0,
+                InstrChannel::GROUP2_AIC, InstrChannel::GROUP2_AIV0, InstrChannel::GROUP3_AIC,
+                InstrChannel::GROUP3_AIV0, InstrChannel::GROUP4_AIC, InstrChannel::GROUP4_AIV0,
+                InstrChannel::GROUP5_AIC, InstrChannel::GROUP5_AIV0}},
+    };
+    const std::vector<InstrChannel> aiv1Channels = {InstrChannel::GROUP0_AIV1, InstrChannel::GROUP1_AIV1,
+        InstrChannel::GROUP2_AIV1, InstrChannel::GROUP3_AIV1, InstrChannel::GROUP4_AIV1, InstrChannel::GROUP5_AIV1};
+
+    for (const auto &[socVersion, channels] : platformChannels) {
+        GlobalMockObject::verify();
+        MessageOfProfConfig profMessage;
+        profMessage.dbiFlag = DBI_FLAG_INSTR_PROF_START | DBI_FLAG_INSTR_PROF_END;
+        ProfConfig::Instance().Init(profMessage);
+        DeviceContext::Local().SetDeviceId(1);
+        DeviceContext::Local().SetSocVersion(socVersion);
+        std::unique_ptr<ProfTask> task = ProfTaskFactory::Create();
+        ASSERT_NE(task, nullptr);
+
+        for (InstrChannel channel : channels) {
+            const unsigned int channelId = static_cast<unsigned int>(channel);
+            MOCKER(prof_drv_start_origin).expects(exactly(2)).with(any(), mirror(channelId), any()).will(returnValue(0));
+            MOCKER(prof_stop_origin).expects(exactly(2)).with(any(), mirror(channelId)).will(returnValue(0));
+        }
+        if (socVersion == "Ascend960DT_966B8") {
+            for (InstrChannel channel : aiv1Channels) {
+                const unsigned int channelId = static_cast<unsigned int>(channel);
+                MOCKER(prof_drv_start_origin).expects(never()).with(any(), mirror(channelId), any());
+                MOCKER(prof_stop_origin).expects(never()).with(any(), mirror(channelId));
+            }
+        }
+        MOCKER(prof_stop_origin)
+            .expects(exactly(2))
+            .with(any(), mirror(static_cast<unsigned int>(CHANNEL_FFTS_PROFILE_BUFFER_TASK)))
+            .will(returnValue(0));
+
+        ASSERT_TRUE(task->Start(0, true));
+        task->Stop();
+        ASSERT_TRUE(task->Start(0, true));
+        task->Stop();
+        GlobalMockObject::verify();
+    }
+}
+
 /**
 /* | 用例集 | ProfTask
 /* |测试函数| ProfTaskOfA2::StartStarsTask()

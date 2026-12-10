@@ -35,6 +35,7 @@ constexpr char const *DEVICE_TO_SIMULATOR = {"DEVICE_TO_SIMULATOR"};
 constexpr char const *IS_SIMULATOR_ENV = {"IS_SIMULATOR_ENV"};
 constexpr char const *DEVICE_PROF_DUMP_PATH_ENV = {"DEVICE_PROF_DUMP_PATH"};
 
+uint64_t GetMaxBlockForDbi();
 uint64_t GetCoreNumForDbi(uint64_t blockDim);
 
 class ProfConfig {

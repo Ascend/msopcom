@@ -270,7 +270,7 @@ private:
     void WarmUp(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc, uint16_t warmUpTimes) const;
     void WarmUp(const rtStream_t &stream, const aclmdlRI &modelRI) const;
     size_t GetReplayTimes() const {
-        if (DeviceContext::Local().GetSocVersion().find("Ascend960") != std::string::npos) {
+        if (DeviceContext::Local().IsAscend960()) {
             return static_cast<size_t>(EVENT_MAX_NUM_A5 / PMU_EVENT_MAX_NUM_A5);
         }
         return static_cast<size_t>(EVENT_MAX_NUM / PMU_EVENT_MAX_NUM);
@@ -723,15 +723,14 @@ void DataCollectInDevice::ProfCommandAction(MsprofCommandHandleType type) const 
     } else if (IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND910B_SERIES) ||
         IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND910_93_SERIES)) {
         command.profSwitch = PROF_L2CACHE | PROF_OP_TIMESTAMP;
-    } else if (IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND950_SERIES)) {
+    } else if (IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND950_SERIES) ||
+        IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND960_SERIES)) {
         if (ProfConfig::Instance().IsInstrTimelineEnabled() || ProfConfig::Instance().IsPipeTimelineEnabled() ||
             (ProfConfig::Instance().IsPCSamplingEnabled() && hasSimt_)) {
             command.profSwitch = PROF_INSTR | PROF_OP_TIMESTAMP;
         } else {
             command.profSwitch = PROF_OP_TIMESTAMP;
         }
-    } else if (IsChipSeriesTypeValid(chipType, ChipProductType::ASCEND960_SERIES)) {
-        command.profSwitch = PROF_OP_TIMESTAMP;
     }
     res = profSetProfCommandOrigin(static_cast<void *>(&command), sizeof(RtProfCommandHandleT));
     DEBUG_LOG("profSetProfCommandOrigin type %d res is %d", static_cast<int>(type), static_cast<int>(res));

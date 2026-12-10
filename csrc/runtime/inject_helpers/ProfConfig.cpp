@@ -77,13 +77,20 @@ bool WaitForReply(const std::string &objReply)
 }
 }
 
+uint64_t GetMaxBlockForDbi()
+{
+    return DeviceContext::Local().IsAscend960() ? MAX_BLOCK_A6 : MAX_BLOCK;
+}
+
 uint64_t GetCoreNumForDbi(uint64_t blockDim)
 {
-    if (blockDim > MAX_BLOCK || blockDim * 3 > MAX_BLOCK) {
-        WARN_LOG("Some sub block may lose dynamic instrumentation data because sub blocks exceeding %lu.", MAX_BLOCK);
-        return MAX_BLOCK;
+    const uint64_t maxBlock = GetMaxBlockForDbi();
+    const uint64_t subBlocksPerBlock = DeviceContext::Local().IsAscend960() ? 2U : 3U;
+    if (blockDim > maxBlock / subBlocksPerBlock) {
+        WARN_LOG("Some sub block may lose dynamic instrumentation data because sub blocks exceeding %lu.", maxBlock);
+        return maxBlock;
     }
-    return blockDim * 3;
+    return blockDim * subBlocksPerBlock;
 }
 
 bool ProfConfig::IsEnableLogTrans() const

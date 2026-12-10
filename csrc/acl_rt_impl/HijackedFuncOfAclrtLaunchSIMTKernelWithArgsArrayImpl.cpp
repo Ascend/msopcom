@@ -372,7 +372,7 @@ void HijackedFuncOfAclrtLaunchSIMTKernelWithArgsArrayImpl::RunDbiRecordTask(Prof
     if (!ProfConfig::Instance().IsAppReplay() && !MemoryContext::Instance().Restore()) {
         WARN_LOG("Restore input data before DBI record task failed, mode=%u", static_cast<uint32_t>(mode));
     }
-    uint64_t memSize = DbiRecordTaskHelper::GetDbiRecordMemSize(mode, blockNum_, MAX_BLOCK);
+    uint64_t memSize = DbiRecordTaskHelper::GetDbiRecordMemSize(mode, blockNum_, GetMaxBlockForDbi());
     // ACL 注册 ID 与 rt 注册表是两套编号，不能用 regId_ 查 rt 注册表；直接取本次 launch 的注册上下文
     // funcCtx_ 可能已被前置 DBI 流程替换为插桩/桩上下文，SIMT 识别必须用本次 launch 的原始注册上下文
     const RegisterContextSP regCtx = (launchCtx_ != nullptr && launchCtx_->GetFuncContext() != nullptr) ?

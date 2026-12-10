@@ -24,6 +24,7 @@
 constexpr uint16_t INSTR_PROF_MEMSIZE = 8;
 constexpr uint64_t BLOCK_GAP = 64U; // 每个block间需要间隔64B
 constexpr uint64_t MAX_BLOCK = 108U; // 最大108个block
+constexpr uint64_t MAX_BLOCK_A6 = 160U; // A6按80个block、每个2个小核分配
 constexpr uint64_t SIMT_THREAD_GAP = 64U; // 每个SIMT thread间需要间隔64B
 constexpr uint32_t MAX_THREAD_NUM = 2048U; // SIMT thread个数
 // 每个 block 的数据区大小按芯片区分：带 SIMT 线程的芯片（A5）需要给每个线程预留独立分区，取 200MB；

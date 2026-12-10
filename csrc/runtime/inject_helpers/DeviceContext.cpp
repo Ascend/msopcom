@@ -86,6 +86,11 @@ bool DeviceContext::IsAscend950() {
     return soc.find("Ascend950") != std::string::npos;
 }
 
+bool DeviceContext::IsAscend960() {
+    const std::string &soc = GetSocVersion();
+    return soc.find("Ascend960") != std::string::npos;
+}
+
 inline void ConvertToVisibleDeviceIdIfPossible(int32_t &deviceId)
 {
     void *func = GET_FUNCTION("runtime", "rtGetVisibleDeviceIdByLogicDeviceId");

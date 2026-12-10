@@ -66,7 +66,8 @@ bool BBCountDBI::Convert(
     const std::string &newKernelFile, const std::string &oldKernelFile, const std::string &tilingKey) {
     UmaskGuard guard{DEFAULT_UMASK_FOR_LOG_FILE};
     std::vector<std::string> args;
-    if (config_.archName.find("dav-c310") != std::string::npos) {
+    if (config_.archName.find("dav-c310") != std::string::npos ||
+        config_.archName.find("dav-920r1") != std::string::npos) {
         args = {
             "bisheng-tune",
             "--action=instru-probe",

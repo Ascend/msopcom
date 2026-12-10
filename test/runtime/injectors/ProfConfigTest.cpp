@@ -143,8 +143,22 @@ TEST(ProfConfigTest, request_log_trans_stop_notify_suc)
 
 TEST(ProfConfigTest, get_block_for_dbi_expect_return_correct_value)
 {
+    GlobalMockObject::verify();
+    MOCKER(&DeviceContext::GetSocVersion).stubs().will(returnValue(std::string("Ascend910B")));
     EXPECT_EQ(GetCoreNumForDbi(65), MAX_BLOCK);
     EXPECT_EQ(GetCoreNumForDbi(30), 90);
+    GlobalMockObject::verify();
+}
+
+TEST(ProfConfigTest, get_block_for_dbi_expect_return_a6_core_count)
+{
+    GlobalMockObject::verify();
+    MOCKER(&DeviceContext::GetSocVersion).stubs().will(returnValue(std::string("Ascend960DT_966B8")));
+    EXPECT_EQ(GetCoreNumForDbi(30), 60);
+    EXPECT_EQ(GetCoreNumForDbi(64), 128);
+    EXPECT_EQ(GetCoreNumForDbi(65), 130);
+    EXPECT_EQ(GetCoreNumForDbi(80), 160);
+    EXPECT_EQ(GetCoreNumForDbi(81), MAX_BLOCK_A6);
     GlobalMockObject::verify();
 }
 
