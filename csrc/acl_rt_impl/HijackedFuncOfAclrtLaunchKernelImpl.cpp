@@ -179,7 +179,7 @@ void HijackedFuncOfAclrtLaunchKernelImpl::SanitizerPre()
         ReportKernelSummary(launchCtx_);
         ReportKernelBinary(launchCtx_->GetFuncContext()->GetRegisterContext());
     }
-    memInfo_ = __sanitizer_init(blockDim_);
+    memInfo_ = InitSanitizerLaunch(blockDim_, &launchCtx_->GetRecordParams());
     if (memInfo_ == nullptr) {
         return;
     }
@@ -276,7 +276,7 @@ void HijackedFuncOfAclrtLaunchKernelImpl::SanitizerPost()
         }
 
         // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(stream_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(stream_));
 
         MemoryGuard::Instance().CheckAllMemGuard();
 
@@ -290,10 +290,10 @@ void HijackedFuncOfAclrtLaunchKernelImpl::SanitizerPost()
             auto allocHeaders = GetAllocSectionHeaders(headers);
             auto startPC = funcCtx_->GetStartPC();
             ReportSectionsMalloc(startPC, allocHeaders);
-            __sanitizer_finalize(memInfo_, blockDim_);
+            FinalizeSanitizerLaunch(memInfo_, blockDim_, &launchCtx_->GetRecordParams());
             ReportSectionsFree(startPC, allocHeaders);
         } else {
-            __sanitizer_finalize(memInfo_, blockDim_);
+            FinalizeSanitizerLaunch(memInfo_, blockDim_, &launchCtx_->GetRecordParams());
         }
         ExitAfterProcess();
     }

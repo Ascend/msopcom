@@ -238,17 +238,18 @@ void HijackedFuncOfAclrtLaunchKernelWithConfigImpl::SanitizerPre()
 
     ReportKernelSummary(launchCtx_);
     ReportKernelBinary(launchCtx_->GetFuncContext()->GetRegisterContext());
-    memInfo_ = __sanitizer_init(blockDim_);
+    memInfo_ = InitSanitizerLaunch(blockDim_, &launchCtx_->GetRecordParams());
     if (memInfo_ == nullptr) {
         return;
     }
     // expand args
-    auto argsCtx = launchCtx_->GetArgsContext();
-    if (!argsCtx->ExpandArgs(&memInfo_, sizeof(uintptr_t), DBITaskConfig::Instance().argsSize_)) {
+    newArgsCtx_ = launchCtx_->GetArgsContext()->Clone();
+    if (newArgsCtx_ == nullptr ||
+        !newArgsCtx_->ExpandArgs(&memInfo_, sizeof(uintptr_t), DBITaskConfig::Instance().argsSize_)) {
         WARN_LOG("Expand sanitizer kernel args failed.");
         return;
     }
-    auto argsHandleCtx = std::static_pointer_cast<ArgsHandleContext>(argsCtx);
+    auto argsHandleCtx = std::static_pointer_cast<ArgsHandleContext>(newArgsCtx_);
     argsHandle_ = argsHandleCtx->GenerateArgsHandle();
 
     auto newFuncCtx = RunDBITask(launchCtx_);
@@ -276,7 +277,7 @@ void HijackedFuncOfAclrtLaunchKernelWithConfigImpl::SanitizerPost()
         }
 
         // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(stream_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(stream_));
 
         MemoryGuard::Instance().CheckAllMemGuard();
 
@@ -290,10 +291,10 @@ void HijackedFuncOfAclrtLaunchKernelWithConfigImpl::SanitizerPost()
             auto allocHeaders = GetAllocSectionHeaders(headers);
             auto startPC = funcCtx_->GetStartPC();
             ReportSectionsMalloc(startPC, allocHeaders);
-            __sanitizer_finalize(memInfo_, blockDim_);
+            FinalizeSanitizerLaunch(memInfo_, blockDim_, &launchCtx_->GetRecordParams());
             ReportSectionsFree(startPC, allocHeaders);
         } else {
-            __sanitizer_finalize(memInfo_, blockDim_);
+            FinalizeSanitizerLaunch(memInfo_, blockDim_, &launchCtx_->GetRecordParams());
         }
         ExitAfterProcess();
     }

@@ -1,6 +1,7 @@
 file(GLOB SOURCE
     HijackedFuncOfP2PMappingTest.cpp
     AclRuntimeConfigTest.cpp
+    KernelHookShutdownTest.cpp
     AscendclImplOriginTest.cpp
     HijackedFuncOfKernelArgsInitTest.cpp
     HijackedFuncOfKernelArgsAppendTest.cpp

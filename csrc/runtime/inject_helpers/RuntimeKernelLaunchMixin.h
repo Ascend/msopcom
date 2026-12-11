@@ -21,6 +21,7 @@
 #include <memory>
 #include <vector>
 #include "runtime/inject_helpers/ProfDataCollect.h"
+#include "runtime/inject_helpers/LaunchRecordParams.h"
 
 class RuntimeKernelLaunchMixin {
 protected:
@@ -40,4 +41,5 @@ protected:
     int32_t devId_{0};
     bool isSink_{false};
     std::vector<Elf64_Shdr> sections_;
+    LaunchRecordParams recordParams_{};
 };

@@ -23,6 +23,7 @@
 #include "acl.h"
 #include "runtime.h"
 #include "ArgsContext.h"
+#include "core/InjectionShutdown.h"
 #include "utils/Singleton.h"
 #include "KernelMetaDataParser.h"
 
@@ -70,10 +71,6 @@ public:
     /// 解析二级指针地址信息，index表示位于args中的第几个入参
     void ParseSecondPtrAddrs(const AclrtLaunchArgsInfo &launchArgs, OpMemInfo &opMemInfo, uint32_t index) const;
 
-    /// 设置算子的argsSize
-    void SetArgsSize(uint32_t argSize) { argsSize_ = argSize; }
-    /// 获取算子的argsSize
-    uint32_t GetArgsSize() const { return argsSize_; }
     /// 解析mc2算子共享内存地址信息
     std::vector<AddrInfo> GetMc2AddrInfosFromArgAddr(uint64_t addr) const;
 
@@ -84,7 +81,6 @@ public:
         atomicIndexToAddr_.clear();
         isThroughAdump_ = true;
         latestAtomicIndex_ = 0;
-         argsSize_ = 0;
     }
 #endif
 
@@ -100,6 +96,7 @@ private:
     std::unordered_map<uint64_t, AdumpInfo> atomicIndexToAddr_;
     uint64_t latestAtomicIndex_{0};
     mutable std::mutex adumpInfoMtx_;
-    bool isThroughAdump_{true};    // 算子运行时是否经过了adump开关
-    uint32_t argsSize_{};
+    bool isThroughAdump_{true}; // 算子运行时是否经过了adump开关
+    // 必须保持为最后一个成员，利用成员逆序析构在上下文容器销毁前关闭注入入口；新增成员须放在此成员之前
+    func_injection::InjectionShutdownGuard shutdown_;
 };

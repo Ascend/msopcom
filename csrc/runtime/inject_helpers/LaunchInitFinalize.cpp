@@ -17,10 +17,11 @@
 #include <iostream>
 
 #include "DevMemManager.h"
+#include "DeviceContext.h"
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "core/HijackedLayerManager.h"
+#include "runtime/RuntimeOrigin.h"
 #include "MemoryDataCollect.h"
-#include "ArgsManager.h"
 #include "utils/InjectLogger.h"
 #include "utils/Protocol.h"
 #include "InteractHelper.h"
@@ -163,7 +164,7 @@ inline uint64_t GetBlockSize(const RecordGlobalHead &globalHead, uint64_t blockI
     }
 }
 
-void SendKernelBlock(const std::string &body, int curBlkIdx, int totalBlkIdx) {
+bool SendKernelBlock(const std::string &body, int curBlkIdx, int totalBlkIdx) {
     // report kernel records
 
     if (curBlkIdx + 1 == totalBlkIdx) {
@@ -177,10 +178,14 @@ void SendKernelBlock(const std::string &body, int curBlkIdx, int totalBlkIdx) {
             std::string kernelName = KernelContext::Instance().GetLaunchName();
             ERROR_LOG("Error occured when doing block interact for kernel %s", kernelName.c_str());
         }
+        return interactGood;
     } else {
         int32_t deviceId = 0;
         aclrtGetDeviceImplOrigin(&deviceId);
-        InteractHelper::Notify(deviceId, PacketType::KERNEL_RECORD, body);
+        auto msg = Serialize(PacketHead{PacketType::KERNEL_RECORD, 0, 0});
+        msg.append(body);
+        const auto length = static_cast<ssize_t>(msg.size());
+        return LocalDevice::GetInstance(deviceId).NotifyKernelReport(std::move(msg)) == length;
     }
 }
 
@@ -339,6 +344,10 @@ void SanitizerLaunchInit::Init(uint64_t blockDim) {
 
 void SanitizerLaunchInit::InitKernelType() {
     if (InAclNewLaunchCallStack()) {
+        if (hasExplicitParams_) {
+            kernelType_ = params_.kernelType;
+            return;
+        }
         LaunchContextSP launchCtx = LaunchManager::Local().GetLastContext();
         if (launchCtx) {
             const auto &funcContext = launchCtx->GetFuncContext();
@@ -386,7 +395,7 @@ bool SanitizerLaunchInit::AssignGlobalHead() {
     globalHead_.checkParms.dcciCheck = cliConfig.checkDcci;
     globalHead_.checkParms.gmBufferGuardSize = cliConfig.gmBufferGuardSize;
     globalHead_.kernelInfo.kernelType = kernelType_;
-    globalHead_.kernelInfo.kernelParamNum = KernelContext::Instance().GetKernelParamNum();
+    globalHead_.kernelInfo.kernelParamNum = params_.kernelParamNum;
     globalHead_.supportSimt = SupportSimt(deviceType);
     if (peerMemories_.size() > UINT32_MAX) {
         ERROR_LOG("Peer memory count exceeds the online protocol limit.");
@@ -420,8 +429,7 @@ void SanitizerLaunchInit::AssignSimtVfInfo() {
         return;
     }
     // 1. 先赋值ubDynamicSize
-    uint32_t ubDynamicSize = InAclNewLaunchCallStack() ? LaunchManager::Local().GetSimtUbDynamicSize()
-                                                       : KernelContext::Instance().GetSimtUbDynamicSize();
+    const uint32_t ubDynamicSize = params_.simtUbDynamicSize;
     DEBUG_LOG("simtInfo.ubDynamicSize:%u", ubDynamicSize);
     constexpr uint32_t ubDynamicAlignSize = 128;
     globalHead_.simtInfo.ubDynamicSize = CeilByAlignSize<ubDynamicAlignSize>(ubDynamicSize);
@@ -477,10 +485,11 @@ bool SanitizerLaunchInit::BlockHeadsH2D(uint8_t *memInfo) const {
     memInfo += sizeof(globalHead_);
 
     RecordBlockHead recordBlockHead{};
-    if (InAclNewLaunchCallStack()) {
-        recordBlockHead.paraBase.size = ArgsManager::Instance().GetArgsSize();
-    } else {
-        recordBlockHead.paraBase.size = KernelContext::Instance().GetArgsSize();
+    recordBlockHead.paraBase.size = params_.argsSize;
+    if (hasExplicitParams_) {
+        DEBUG_LOG("para base: device=%d launch=%llu init size=%llu", params_.deviceId,
+            static_cast<unsigned long long>(params_.launchId),
+            static_cast<unsigned long long>(recordBlockHead.paraBase.size));
     }
     recordBlockHead.hostMemoryNum = hostMemoryNum_;
     recordBlockHead.peerMemoryNum = peerMemories_.size();
@@ -725,13 +734,20 @@ bool SanitizerLaunchFinalize::SimtEntryD2H() {
     return true;
 }
 
-void SanitizerLaunchFinalize::ReportBlockInfo() {
+bool SanitizerLaunchFinalize::ReportBlockInfo(const LaunchRecordParams *params) {
     auto checkBlockId = globalHead_->checkParms.checkBlockId;
     uint64_t totalBlockDim = globalHead_->kernelInfo.totalBlockDim;
     DEBUG_LOG("sanitizer finalize with blockDim: %lu, totalBlockDim: %lu", blockDim_, totalBlockDim);
     bool isReportParaBase{};
+    bool hasSimdRecords{};
     ParaBaseRegister paraBase{};
-    for (std::size_t blockIdx = 0; blockIdx < totalBlockDim; ++blockIdx) {
+    const auto c2cCtrlRange = DeviceContext::Local().GetC2cCtrlRange();
+    if (c2cCtrlRange.base != 0) {
+        ReportMalloc(c2cCtrlRange.base, c2cCtrlRange.size, MemInfoSrc::BYPASS, MemInfoDesc::REGISTER_MAPPING);
+        ReportMemset(c2cCtrlRange.base, c2cCtrlRange.size, MemInfoSrc::BYPASS, MemInfoDesc::REGISTER_MAPPING);
+    }
+    std::size_t blockIdx = 0;
+    for (; blockIdx < totalBlockDim; ++blockIdx) {
         if (globalHead_->supportSimt && blockIdx == 0U) {
             DumpMemoryInfo(memInfoHost_, memInfo_, blockRemainSize_, blockIdx, *globalHead_);
         }
@@ -739,11 +755,11 @@ void SanitizerLaunchFinalize::ReportBlockInfo() {
         if (!BlockHeadD2H(blockIdx)) {
             break;
         }
-
         if (blockHead_->offset == 0 || blockHead_->writeOffset == 0 || blockHead_->recordCount == 0 ||
             blockHead_->recordWriteCount == 0) {
             DEBUG_LOG("no kernel instruction record on subBlock %lu", blockIdx);
         } else {
+            hasSimdRecords = true;
             // 上报ParaBase地址信息
             ReportParaBase(*blockHead_, paraBase, isReportParaBase);
             // 3. copy simd records in block to host
@@ -766,8 +782,23 @@ void SanitizerLaunchFinalize::ReportBlockInfo() {
         // 6. 偏移memInfo到下一个核的开头，并还原指针和变量位置
         auto body = Serialize(sendMemorySize_);
         body.append(static_cast<char *>(static_cast<void *>(memInfoHostBackUp_)), sendMemorySize_);
-        SendKernelBlock(body, blockIdx, totalBlockDim);
+        if (!SendKernelBlock(body, blockIdx, totalBlockDim)) {
+            break;
+        }
         ResetOffsetStatus(blockIdx);
+    }
+    if (params != nullptr && hasSimdRecords) {
+        const bool paraBaseMissing = !isReportParaBase && params->argsSize != 0;
+        const bool sizeMismatch = isReportParaBase && params->argsSize != paraBase.size;
+        if (paraBaseMissing || sizeMismatch) {
+            WARN_LOG("para base %s: device=%d launch=%llu kernel=%s expectedSize=%u registeredSize=%llu",
+                paraBaseMissing ? "is not registered" : "size mismatch", params->deviceId,
+                static_cast<unsigned long long>(params->launchId), params->kernelName.c_str(), params->argsSize,
+                static_cast<unsigned long long>(paraBase.size));
+        }
+    } else if (params == nullptr && hasSimdRecords && !isReportParaBase) {
+        WARN_LOG("kernel %s has SIMD records but para base is not registered; "
+                 "parameter reads may be misreported as illegal", KernelContext::Instance().GetLaunchName().c_str());
     }
     // 算子信息上报结束后，free掉para base地址（含隐式参数区）
     if (isReportParaBase) {
@@ -776,23 +807,35 @@ void SanitizerLaunchFinalize::ReportBlockInfo() {
         }
         ReportFree(paraBase.addr, MemInfoSrc::BYPASS, MemInfoDesc::PARA_BASE);
     }
+    if (c2cCtrlRange.base != 0) {
+        ReportFree(c2cCtrlRange.base, MemInfoSrc::BYPASS, MemInfoDesc::REGISTER_MAPPING);
+    }
+    return totalBlockDim != 0 && blockIdx == totalBlockDim;
 }
 
-void SanitizerLaunchFinalize::Process() {
+bool SanitizerLaunchFinalize::Process(const LaunchRecordParams *params) {
     memInfoHost_ = new uint8_t[blockSize_]; // NOLINT(cppcoreguidelines-owning-memory)
     memInfoHostBackUp_ = memInfoHost_;
     // 1. copy RecordGlobalHead to host
     if (!GlobalHeadD2H()) {
-        return;
+        if (params != nullptr) {
+            DEBUG_LOG("para base: device=%d launch=%llu finalize skipped: global head read failed", params->deviceId,
+                static_cast<unsigned long long>(params->launchId));
+        }
+        return false;
     }
 
     // 2. 保存上一个算子的寄存器状态，以供下一个算子继承
     if (!RegistersD2H()) {
-        return;
+        if (params != nullptr) {
+            DEBUG_LOG("para base: device=%d launch=%llu finalize skipped: register copy failed", params->deviceId,
+                static_cast<unsigned long long>(params->launchId));
+        }
+        return false;
     }
 
     // 3. report block Info
-    ReportBlockInfo();
+    return ReportBlockInfo(params);
 }
 
 SanitizerLaunchFinalize::~SanitizerLaunchFinalize() {

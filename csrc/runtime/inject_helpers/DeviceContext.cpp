@@ -32,10 +32,32 @@ DeviceContext &DeviceContext::Local()
 
 DeviceContext &DeviceContext::Instance(int32_t deviceId)
 {
-    static unordered_map<int32_t, DeviceContext> insts;
-    static mutex mtx;
-    lock_guard<mutex> guard(mtx);
-    return insts[deviceId];
+    // HCCL 共享内存 peer access（peer_write/peer_read）退出阶段仍可能经 aclrtFree 访问设备上下文，
+    // 容器和锁常驻到进程结束
+    static auto *insts = new unordered_map<int32_t, DeviceContext>();
+    static auto *mtx = new mutex;
+    lock_guard<mutex> guard(*mtx);
+    return (*insts)[deviceId];
+}
+
+void DeviceContext::AdvanceContextGeneration() {
+    lock_guard<mutex> guard(c2cCtrlMutex_);
+    c2cCtrlRange_ = {};
+    contextGeneration_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void DeviceContext::RememberC2cCtrlRange(uint64_t base, uint32_t size) {
+    if (base == 0 || size == 0 || size > UINT64_MAX - base) {
+        return;
+    }
+    lock_guard<mutex> guard(c2cCtrlMutex_);
+    c2cCtrlRange_.base = base;
+    c2cCtrlRange_.size = size;
+}
+
+DeviceContext::C2cCtrlRange DeviceContext::GetC2cCtrlRange() const {
+    lock_guard<mutex> guard(c2cCtrlMutex_);
+    return c2cCtrlRange_;
 }
 
 const std::string &DeviceContext::GetSocVersion()

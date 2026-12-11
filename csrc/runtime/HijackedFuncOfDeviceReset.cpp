@@ -26,8 +26,8 @@
 #include "runtime/inject_helpers/DeviceContext.h"
 #include "runtime/inject_helpers/ProfConfig.h"
 
-HijackedFuncOfDeviceReset::HijackedFuncOfDeviceReset()
-    : HijackedFuncType(RuntimeLibName(), "rtDeviceReset"), devId_{0} { }
+HijackedFuncOfDeviceReset::HijackedFuncOfDeviceReset(bool force)
+    : HijackedFuncType(RuntimeLibName(), force ? "rtDeviceResetForce" : "rtDeviceReset"), devId_{0} { }
 
 void HijackedFuncOfDeviceReset::Pre(int32_t devId)
 {

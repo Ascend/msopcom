@@ -4,6 +4,9 @@
 #include <cstdlib>
 #include <vector>
 #include <gtest/gtest.h>
+#define private public
+#include "utils/InjectLogger.h"
+#undef private
 #include "mockcpp/mockcpp.hpp"
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "runtime/inject_helpers/ThreadContext.h"
@@ -12,8 +15,6 @@
 #include "runtime/inject_helpers/LaunchContext.h"
 #include "runtime/inject_helpers/DeviceContext.h"
 #include "runtime/inject_helpers/ConfigManager.h"
-#include "runtime/inject_helpers/LaunchManager.h"
-#include "runtime/inject_helpers/ArgsManager.h"
 #include "runtime/inject_helpers/InteractHelper.h"
 #include "runtime/RuntimeOrigin.h"
 #include "core/HijackedLayerManager.h"
@@ -22,6 +23,7 @@
 #include "runtime/inject_helpers/MemoryDataCollect.h"
 #include "runtime/inject_helpers/DevMemManager.h"
 #undef private
+#include "runtime/inject_helpers/InstrReport.h"
 
 namespace {
 int copyNumber;
@@ -229,8 +231,44 @@ TEST_F(PeerOnlineLaunch, SelectedBlockUsesItsOwnRangesAndLeavesOtherSimtAreasUnt
     EXPECT_EQ(offset, bytes.size());
 }
 
-// 使用真实初始化和结束处理，四类启动的能力、快照和参数区应各自符合协议
-TEST_F(PeerOnlineLaunch, C220And950OrdinaryVfAndSimtLaunchLifecycle) {
+TEST_F(PeerOnlineLaunch, LegacyLaunchWithoutSnapshotWritesZeroFieldsAndWarnsOnMissingParaBase) {
+    SanitizerConfig config{};
+    config.defaultCheck = true;
+    config.memCheck = true;
+    config.cacheSize = 32;
+    config.checkBlockId = CHECK_ALL_BLOCK;
+    MOCKER(&SanitizerConfigManager::GetConfig).stubs().will(returnValue(config));
+    MOCKER(GetDeviceTypeBySocVersion).stubs().will(returnValue(DeviceType::ASCEND_950DT_950x));
+    MOCKER(GetCurrentKernelType).stubs().will(returnValue(KernelType::AIVEC));
+    MOCKER((InteractHelper::Interact<std::string, KernelRecordResponse, 600>)).stubs().will(returnValue(true));
+    MOCKER((InteractHelper::Notify<std::string>)).stubs();
+
+    auto *bytes = __sanitizer_init(1);
+    ASSERT_NE(bytes, nullptr);
+    auto *head = reinterpret_cast<RecordGlobalHead *>(bytes);
+    auto *block = reinterpret_cast<RecordBlockHead *>(head + 1);
+    ASSERT_TRUE(head->supportSimt);
+    EXPECT_EQ(head->kernelInfo.kernelParamNum, 0U);
+    EXPECT_EQ(head->simtInfo.ubDynamicSize, 0U);
+    EXPECT_EQ(block->paraBase.size, 0U);
+
+    block->paraBase.addr = 0x4000;
+    block->recordCount = block->recordWriteCount = 1U;
+    block->offset = block->writeOffset = 4U;
+    std::memset(reinterpret_cast<uint8_t *>(block) + head->offsetInfo.blockHeadSize, 0, block->writeOffset);
+
+    auto &logger = InjectLogger::Instance();
+    const auto originalLevel = logger.GetLogLv();
+    logger.lv_ = LogLv::WARN;
+    testing::internal::CaptureStdout();
+    __sanitizer_finalize(bytes, 1);
+    const auto output = testing::internal::GetCapturedStdout();
+    logger.lv_ = originalLevel;
+    EXPECT_NE(output.find("has SIMD records but para base is not registered"), std::string::npos);
+}
+
+// 使用真实初始化和结束处理，验证各类启动的能力、快照和参数区生命周期。
+TEST_F(PeerOnlineLaunch, C220And950VfSimtAndFusionLaunchLifecycle) {
     SanitizerConfig config{};
     config.defaultCheck = true;
     config.memCheck = true;
@@ -256,14 +294,19 @@ TEST_F(PeerOnlineLaunch, C220And950OrdinaryVfAndSimtLaunchLifecycle) {
     MOCKER(ReportFree).stubs().will(invoke(+[](uint64_t addr, MemInfoSrc, MemInfoDesc, uint64_t) {
         released.push_back(addr);
     }));
-    for (int entry = 0; entry < 4; ++entry) {
+    for (int entry = 0; entry < 10; ++entry) {
         SCOPED_TRACE(entry);
         allocations.clear();
         released.clear();
         deviceType = entry == 0 ? DeviceType::ASCEND_910B1 : DeviceType::ASCEND_950DT_950x;
+        const bool fusion = entry >= 4;
         LayerGuard layer(HijackedLayerManager::Instance(),
-            entry == 3 ? "aclrtLaunchSIMTKernelWithHostArgsImpl" : "aclrtLaunchKernelImpl");
-        launch = SanitizerLaunchInit{};
+            fusion ? "rtFusionLaunch"
+                   : (entry == 3 ? "aclrtLaunchSIMTKernelWithHostArgsImpl" : "aclrtLaunchKernelImpl"));
+        const uint32_t argsSize = fusion ? (entry == 9 ? 0U : 112U) : 64U;
+        const LaunchRecordParams params{argsSize, fusion && argsSize != 0 ? 14U : 0U, entry == 2 ? 129U : 0U, 640, 42,
+            fusion ? "fusion" : "ordinary", KernelType::AIVEC};
+        launch = SanitizerLaunchInit(params);
         auto &state = PeerAccessState::Instance();
         state.Apply(640, -1, PeerAccessOp::RESET);
         MemoryManage::Instance().Reset();
@@ -271,8 +314,6 @@ TEST_F(PeerOnlineLaunch, C220And950OrdinaryVfAndSimtLaunchLifecycle) {
         MemoryManage::Instance(641).Reset();
         MemoryManage::Instance(641).CacheMemory<MemoryOpType::MALLOC>(0x8000, MemInfoSrc::ACL, 64);
         state.Apply(640, 641, PeerAccessOp::ENABLE);
-        ArgsManager::Instance().SetArgsSize(64);
-        LaunchManager::Local().SetSimtUbDynamicSize(entry == 2 ? 129 : 0);
         launch.Init(1);
         ASSERT_EQ(launch.peerMemories_.size(), 1U);
         auto *bytes = launch.Process();
@@ -282,26 +323,54 @@ TEST_F(PeerOnlineLaunch, C220And950OrdinaryVfAndSimtLaunchLifecycle) {
         EXPECT_EQ(head->kernelInfo.kernelType, KernelType::AIVEC);
         EXPECT_EQ(head->simtInfo.ubDynamicSize, entry == 2 ? 256U : 0U);
         auto *block = reinterpret_cast<RecordBlockHead *>(head + 1);
-        ASSERT_EQ(block->paraBase.size, 64U);
+        ASSERT_EQ(block->paraBase.size, argsSize);
+        if (fusion) {
+            EXPECT_EQ(head->kernelInfo.kernelParamNum, params.kernelParamNum);
+        }
         ASSERT_EQ(block->peerMemoryNum, 1U);
         if (entry != 0) {
             EXPECT_EQ(block->peerMemoryInfoPtr[0].addr, 0x8000U);
             EXPECT_EQ(block->peerMemoryInfoPtr[0].permission, 3U);
         }
         // 模拟 kernel 写回的参数基址和一条普通记录，使 finalize 实际执行参数区生命周期
-        block->paraBase.addr = 0x4000;
-        block->recordCount = block->recordWriteCount = 1;
+        block->paraBase.addr = entry == 7 ? ILLEGAL_ADDR : 0x4000;
+        block->paraBase.size = entry == 5 ? 0U : (entry == 6 ? 96U : block->paraBase.size);
+        block->recordCount = block->recordWriteCount = entry == 8 ? 0U : 1U;
         block->offset = block->writeOffset = 4U;
+        if (fusion) {
+            testing::internal::CaptureStdout();
+        }
         {
             SanitizerLaunchFinalize finalize;
             finalize.Init(bytes, 1);
-            finalize.Process();
+            finalize.Process(&params);
         }
-        const std::vector<std::pair<uint64_t, uint64_t>> expected = entry == 3
-            ? std::vector<std::pair<uint64_t, uint64_t>>{{0x3fe0, 32}, {0x4000, 64}}
-            : std::vector<std::pair<uint64_t, uint64_t>>{{0x4000, 64}};
+        if (fusion) {
+            const auto output = testing::internal::GetCapturedStdout();
+            if (InjectLogger::Instance().GetLogLv() <= LogLv::WARN) {
+                if (entry == 5 || entry == 6 || entry == 7) {
+                    const std::string warning = entry == 6 ? "para base size mismatch" : "para base is not registered";
+                    const std::string registeredSize = entry == 6 ? "96" : "0";
+                    EXPECT_NE(output.find(warning + ": device=640 launch=42 kernel=fusion expectedSize=112 "
+                        "registeredSize=" + registeredSize), std::string::npos);
+                } else {
+                    EXPECT_EQ(output.find("[WARN] para base "), std::string::npos);
+                }
+            }
+        }
+        using Allocations = std::vector<std::pair<uint64_t, uint64_t>>;
+        Allocations expected;
+        std::vector<uint64_t> expectedReleased;
+        if (entry == 3) {
+            expected.emplace_back(0x3fe0, 32);
+            expectedReleased.push_back(0x3fe0);
+        }
+        if (entry != 5 && entry != 7 && entry != 8 && entry != 9) {
+            expected.emplace_back(0x4000, block->paraBase.size);
+            expectedReleased.push_back(0x4000);
+        }
         EXPECT_EQ(allocations, expected);
-        EXPECT_EQ(released, entry == 3 ? (std::vector<uint64_t>{0x3fe0, 0x4000}) : (std::vector<uint64_t>{0x4000}));
+        EXPECT_EQ(released, expectedReleased);
         EXPECT_FALSE(DevMemManager::Instance().IsMemoryInit());
         const int before = frees;
         DevMemManager::Instance().Free();
@@ -310,6 +379,4 @@ TEST_F(PeerOnlineLaunch, C220And950OrdinaryVfAndSimtLaunchLifecycle) {
         MemoryManage::Instance(641).Reset();
         state.Apply(640, -1, PeerAccessOp::RESET);
     }
-    ArgsManager::Instance().SetArgsSize(0);
-    LaunchManager::Local().SetSimtUbDynamicSize(0);
 }

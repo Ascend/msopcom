@@ -261,7 +261,7 @@ void HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl::SanitizerPre()
     auto handlePreFailure = [&](const char *reason) {
         if (memInfo_ != nullptr) {
             // 与 SanitizerPost 的回收顺序保持一致；置空后 Post 不会重复回收
-            __sanitizer_finalize(memInfo_, blockDim_);
+            FinalizeSanitizerLaunch(memInfo_, blockDim_, &launchCtx_->GetRecordParams());
             memInfo_ = nullptr;
         }
         if (hasStaticStub) {
@@ -279,7 +279,7 @@ void HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl::SanitizerPre()
         }
     };
 
-    memInfo_ = __sanitizer_init(blockDim_);
+    memInfo_ = InitSanitizerLaunch(blockDim_, &launchCtx_->GetRecordParams());
     if (memInfo_ == nullptr) {
         handlePreFailure("sanitizer init failed");
         return;
@@ -465,7 +465,7 @@ void HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl::SanitizerPost()
         }
 
         // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(stream_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(stream_));
 
         // 内存上报放在下发之后：tiling 指针此时已由 runtime 写入 hostArgs，
         // 上报拿到的是真实设备地址；记录仍归属本次 launch，回放时排在访问记录之前。
@@ -481,10 +481,10 @@ void HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl::SanitizerPost()
 
         if (!funcCtx_->isAiCpu) {
             auto startPC = funcCtx_->GetStartPC();
-            __sanitizer_finalize(memInfo_, blockDim_);
+            FinalizeSanitizerLaunch(memInfo_, blockDim_, &launchCtx_->GetRecordParams());
             ReportSectionsFree(startPC, sections_);
         } else {
-            __sanitizer_finalize(memInfo_, blockDim_);
+            FinalizeSanitizerLaunch(memInfo_, blockDim_, &launchCtx_->GetRecordParams());
         }
 
         ReportOpFreeInfo(LaunchManager::Local().GetCurrentMemInfo());

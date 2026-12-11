@@ -76,8 +76,9 @@ void HijackedFuncOfKernelLaunch::InitParam(const void *stubFunc, uint32_t blockD
     KernelContext::LaunchEvent event;
     KernelContext::Instance().GetLastLaunchEvent(event);
     this->isSink_ = event.isSink;
-    KernelContext::Instance().SetArgsSize(argsSize);
-    KernelContext::Instance().SetKernelParamNum(argsSize);
+    if (IsSanitizer()) {
+        recordParams_ = {argsSize, argsSize, 0, devId_, launchId_, event.kernelName};
+    }
     if (IsOpProf()) {
         this->profObj_ = MakeShared<ProfDataCollect>();
     }
@@ -167,7 +168,7 @@ void HijackedFuncOfKernelLaunch::SanitizerPre()
         ReportSectionsMalloc(event.pcStartAddr, sections_);
         ReportOverflowMalloc(KernelContext::Instance().GetOpMemInfo());
     }
-    this->memInfo_ = __sanitizer_init(this->blockDim_);
+    this->memInfo_ = InitSanitizerLaunch(this->blockDim_, &recordParams_);
     if (this->memInfo_) {
         ExpandArgs(this->args_, this->argsSize_, this->argsVec_, this->memInfo_);
     }
@@ -224,7 +225,7 @@ void HijackedFuncOfKernelLaunch::SanitizerPost() const
         KernelDumper::Instance().LaunchDumpTask(stm_);
     } else if (this->memInfo_) {
         // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(this->stm_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(this->stm_));
 
         MemoryGuard::Instance().CheckAllMemGuard();
 
@@ -233,7 +234,7 @@ void HijackedFuncOfKernelLaunch::SanitizerPost() const
             return;
         }
 
-        __sanitizer_finalize(this->memInfo_, this->blockDim_);
+        FinalizeSanitizerLaunch(this->memInfo_, this->blockDim_, &recordParams_);
         ReportSectionsFree(event.pcStartAddr, sections_);
         ReportOverflowFree(KernelContext::Instance().GetOpMemInfo());
         ExitAfterProcess();

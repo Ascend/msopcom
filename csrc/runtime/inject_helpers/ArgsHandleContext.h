@@ -75,6 +75,7 @@ public:
     bool IsFinalized() const { return finalized_; }
 
     size_t CalcUserArgsSize(void) const;
+    size_t GetUserArgsSize() const override { return CalcUserArgsSize(); }
     // 重放记录生成新的aclrtArgsHandle
     aclrtArgsHandle GenerateArgsHandle();
 

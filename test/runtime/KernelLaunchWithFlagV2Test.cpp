@@ -35,7 +35,8 @@
 #include "runtime/inject_helpers/InstrReport.h"
 #include "runtime/inject_helpers/DBITask.h"
 #include "CommonDefines.h"
-
+#include "runtime/inject_helpers/MemGuard.h"
+#include "runtime/inject_helpers/SyncStreamWithInterrupt.h"
 
 using namespace std;
 
@@ -44,7 +45,7 @@ inline void MockKernelLaunchPre(void)
     MOCKER(Notify).stubs().will(returnValue(0));
     MOCKER(IsSanitizer).stubs().will(returnValue(true));
     vector<uint8_t> mockData(10);
-    MOCKER(__sanitizer_init).stubs().will(returnValue(mockData.data()));
+    MOCKER(InitSanitizerLaunch).stubs().will(returnValue(mockData.data()));
     MOCKER(&BBCountDumper::GetMemSize).stubs().will(returnValue(uint64_t(1)));
     MOCKER_CPP(&BBCountDumper::Replace, bool(BBCountDumper::*)(const StubFunc**, uint64_t, const std::string&))
         .stubs()
@@ -321,5 +322,22 @@ TEST(rtKernelLaunchWithFlagV2, sanitizer_pre_and_expect_post_success)
     instance.Pre(nullptr, 1, &args, nullptr, nullptr, 0, nullptr);
     auto ret = instance.Post(RT_ERROR_NONE);
     ASSERT_EQ(ret, RT_ERROR_NONE);
+    GlobalMockObject::verify();
+}
+
+// 测试场景：绑定流的 sink 下发同步成功，仅登记异步 dump。
+// 测试预期：保留同步与保护区检查，不建立会在返回时被 ABORT 的回传组。
+TEST(rtKernelLaunchWithFlagV2, sink_post_schedules_dump_without_kernel_report_group) {
+    HijackedFuncOfKernelLaunchWithFlagV2 instance;
+    instance.isSink_ = true;
+    instance.skipSanitizer_ = false;
+    MOCKER(&SyncStreamWithInterrupt).expects(once()).will(returnValue(ACL_SUCCESS));
+    MOCKER(&MemoryGuard::CheckAllMemGuard).expects(once());
+    MOCKER(&KernelDumper::LaunchDumpTask).expects(once()).will(returnValue(true));
+    MOCKER(&LocalProcess::BeginKernelReport).expects(never());
+    MOCKER(&LocalProcess::EndKernelReport).expects(never());
+
+    instance.SanitizerPost();
+
     GlobalMockObject::verify();
 }

@@ -92,15 +92,10 @@ bool HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl::InitParam(void *func, 
         funcCtx ? funcCtx->GetKernelName().c_str() : "null");
     argsCtx_ = ArgsManager::Instance().CreateContext(hostArgs, argsSize, placeHolderArray_);
     blockNum_ = gridDim.x * gridDim.y * gridDim.z;
-    launchCtx_ = LaunchManager::Local().CreateContext(funcHandle_, blockNum_, stream, cfg, argsCtx_);
+    launchCtx_ = LaunchManager::Local().CreateContext(funcHandle_, blockNum_, stream, cfg, argsCtx_, dynUbufSize_);
     if (launchCtx_ == nullptr) {
         DEBUG_LOG("Create launch context failed");
         return false;
-    }
-    if (IsSanitizer()) {
-        // SIMT launch 接口的 dynUbufSize 参数优先级高于从 cfg/args 解析的 localMemorySize，
-        // sanitizer 检测需要以此为准
-        LaunchManager::Local().SetSimtUbDynamicSize(dynUbufSize_);
     }
     funcCtx_ = launchCtx_->GetFuncContext();
     regId_ = funcCtx_->GetRegisterContext()->GetRegisterId();
@@ -178,7 +173,7 @@ void HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl::SanitizerPre() {
     launchInfo.placeHolderNum = placeHolderNum_;
     ReportOpMallocInfo(launchInfo, LaunchManager::Local().GetCurrentMemInfo());
 
-    memInfo_ = __sanitizer_init(blockNum_);
+    memInfo_ = InitSanitizerLaunch(blockNum_, &launchCtx_->GetRecordParams());
     if (memInfo_ == nullptr) {
         return;
     }
@@ -341,14 +336,14 @@ void HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl::SanitizerPost() {
         }
 
         // wait for kernel execution done, and catch potential exception
-        SyncStreamWithInterrupt(stream_);
+        const KernelReportScope reportScope(SyncStreamWithInterrupt(stream_));
 
         if (!funcCtx_->isAiCpu) {
             auto startPC = funcCtx_->GetStartPC();
-            __sanitizer_finalize(memInfo_, blockNum_);
+            FinalizeSanitizerLaunch(memInfo_, blockNum_, &launchCtx_->GetRecordParams());
             ReportSectionsFree(startPC, sections_);
         } else {
-            __sanitizer_finalize(memInfo_, blockNum_);
+            FinalizeSanitizerLaunch(memInfo_, blockNum_, &launchCtx_->GetRecordParams());
         }
 
         ReportOpFreeInfo(LaunchManager::Local().GetCurrentMemInfo());

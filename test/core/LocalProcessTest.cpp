@@ -99,6 +99,24 @@ public:
     std::string written;
     std::string fdHeader;
 };
+
+std::vector<PacketHead> ReadPacketHeads(const std::string &bytes) {
+    std::vector<PacketHead> heads;
+    EXPECT_EQ(bytes.size() % sizeof(PacketHead), 0U);
+    if (bytes.size() % sizeof(PacketHead) != 0) {
+        return heads;
+    }
+    for (size_t offset = 0; offset < bytes.size(); offset += sizeof(PacketHead)) {
+        PacketHead head{};
+        EXPECT_TRUE(Deserialize(bytes.substr(offset, sizeof(head)), head));
+        heads.push_back(head);
+    }
+    return heads;
+}
+
+std::string MakeHeaderPacket(PacketType type) {
+    return Serialize(PacketHead{type, 0, 0});
+}
 }
 
 TEST(LocalProcess, binary_fd_failure_and_success_keep_one_packet) {
@@ -202,4 +220,119 @@ TEST(LocalProcess, invalid_packet_and_exhausted_counter_do_not_send) {
     EXPECT_EQ(zeroResult, 0);
     EXPECT_TRUE(client->written.empty());
     EXPECT_EQ(client->capturedFd, -1);
+}
+
+// 测试场景：建组期间同连接的辅助包与组内包、跨连接包及跨线程包交错发送
+// 测试预期：只有当前线程当前连接的辅助包复用组号，其它包使用全局号，组内局部号连续
+TEST(LocalProcess, kernel_report_group_keeps_connection_and_thread_scope) {
+    LocalProcess process(CommType::MEMORY, true);
+    LocalProcess otherConnection(CommType::MEMORY, true);
+    auto *client = new FragmentingClient();
+    auto *otherClient = new FragmentingClient();
+    delete process.client_;
+    delete otherConnection.client_;
+    process.client_ = client;
+    otherConnection.client_ = otherClient;
+
+    ASSERT_TRUE(process.BeginKernelReport());
+    ASSERT_EQ(otherConnection.NotifyKernelReport(MakeHeaderPacket(PacketType::KERNEL_RECORD)),
+        static_cast<ssize_t>(sizeof(PacketHead)));
+    std::thread otherThread([&process]() {
+        EXPECT_EQ(process.NotifyKernelReport(MakeHeaderPacket(PacketType::KERNEL_RECORD)),
+            static_cast<ssize_t>(sizeof(PacketHead)));
+    });
+    otherThread.join();
+    ASSERT_EQ(process.Notify(MakeHeaderPacket(PacketType::DEVICE_SUMMARY)), static_cast<ssize_t>(sizeof(PacketHead)));
+    ASSERT_EQ(process.NotifyKernelReport(MakeHeaderPacket(PacketType::KERNEL_RECORD)),
+        static_cast<ssize_t>(sizeof(PacketHead)));
+    process.CompleteKernelReport();
+    process.EndKernelReport();
+
+    const auto heads = ReadPacketHeads(client->written);
+    const auto otherHeads = ReadPacketHeads(otherClient->written);
+    ASSERT_EQ(heads.size(), 5U);
+    ASSERT_EQ(otherHeads.size(), 1U);
+    EXPECT_EQ(heads[0].type, PacketType::KERNEL_REPORT_BEGIN);
+    EXPECT_EQ(heads[0].groupSequence, 0U);
+    EXPECT_EQ(heads[1].type, PacketType::KERNEL_RECORD); // 另一线程回退到普通全局包
+    EXPECT_EQ(heads[1].groupSequence, 0U);
+    EXPECT_EQ(heads[2].type, PacketType::DEVICE_SUMMARY); // Host 包仍取全局编号
+    EXPECT_EQ(heads[2].groupSequence, 0U);
+    EXPECT_EQ(heads[3].orderId, heads[0].orderId);
+    EXPECT_EQ(heads[3].groupSequence, 1U);
+    EXPECT_EQ(heads[4].orderId, heads[0].orderId);
+    EXPECT_EQ(heads[4].groupSequence, 2U);
+    EXPECT_EQ(heads[4].type, PacketType::KERNEL_REPORT_END);
+    EXPECT_EQ(otherHeads[0].groupSequence, 0U);
+    EXPECT_EQ(otherHeads[0].orderId, heads[0].orderId + 1);
+    EXPECT_EQ(heads[1].orderId, heads[0].orderId + 2);
+    EXPECT_EQ(heads[2].orderId, heads[0].orderId + 3);
+    EXPECT_EQ(client->written.size(), heads.size() * sizeof(PacketHead)); // 小块写入仍完整发送
+    EXPECT_EQ(otherClient->written.size(), sizeof(PacketHead));
+}
+
+// 测试场景：建组未完成时退出，再完成下一组
+// 测试预期：前组发送 ABORT，状态清除后新组可复用并发送 END，局部号从 1 重新开始
+TEST(LocalProcess, kernel_report_abort_clears_state_and_fragmented_packets_are_complete) {
+    LocalProcess process(CommType::MEMORY, true);
+    auto *client = new FragmentingClient();
+    delete process.client_;
+    process.client_ = client;
+
+    ASSERT_TRUE(process.BeginKernelReport());
+    ASSERT_EQ(process.NotifyKernelReport(MakeHeaderPacket(PacketType::KERNEL_RECORD)),
+        static_cast<ssize_t>(sizeof(PacketHead)));
+    process.EndKernelReport();
+    ASSERT_TRUE(process.BeginKernelReport());
+    process.CompleteKernelReport();
+    process.EndKernelReport();
+
+    const auto heads = ReadPacketHeads(client->written);
+    ASSERT_EQ(heads.size(), 5U);
+    EXPECT_EQ(heads[0].type, PacketType::KERNEL_REPORT_BEGIN);
+    EXPECT_EQ(heads[1].type, PacketType::KERNEL_RECORD);
+    EXPECT_EQ(heads[1].orderId, heads[0].orderId);
+    EXPECT_EQ(heads[1].groupSequence, 1U);
+    EXPECT_EQ(heads[2].type, PacketType::KERNEL_REPORT_ABORT);
+    EXPECT_EQ(heads[2].orderId, heads[0].orderId);
+    EXPECT_EQ(heads[2].groupSequence, 2U);
+    EXPECT_EQ(heads[3].type, PacketType::KERNEL_REPORT_BEGIN);
+    EXPECT_EQ(heads[3].groupSequence, 0U);
+    EXPECT_EQ(heads[3].orderId, heads[0].orderId + 1);
+    EXPECT_EQ(heads[4].type, PacketType::KERNEL_REPORT_END);
+    EXPECT_EQ(heads[4].orderId, heads[3].orderId);
+    EXPECT_EQ(heads[4].groupSequence, 1U);
+    EXPECT_EQ(client->written.size(), heads.size() * sizeof(PacketHead));
+}
+
+// 测试场景：从当前线程静态结束入口分别结束完整组、未完成组，并在无组及其它线程调用
+// 测试预期：当前线程依次发送 END 和 ABORT；重复/无组及其它线程调用不发送结束包
+TEST(LocalProcess, end_current_kernel_report_ends_only_current_thread_group)
+{
+    LocalProcess process(CommType::MEMORY, true);
+    auto *client = new FragmentingClient();
+    delete process.client_;
+    process.client_ = client;
+
+    ASSERT_TRUE(process.BeginKernelReport());
+    process.CompleteKernelReport();
+    LocalProcess::EndCurrentKernelReport();
+
+    ASSERT_TRUE(process.BeginKernelReport());
+    std::thread otherThread([]() { LocalProcess::EndCurrentKernelReport(); });
+    otherThread.join();
+    auto heads = ReadPacketHeads(client->written);
+    ASSERT_EQ(heads.size(), 3U);
+    EXPECT_EQ(heads[0].type, PacketType::KERNEL_REPORT_BEGIN);
+    EXPECT_EQ(heads[1].type, PacketType::KERNEL_REPORT_END);
+    EXPECT_EQ(heads[2].type, PacketType::KERNEL_REPORT_BEGIN);
+
+    LocalProcess::EndCurrentKernelReport();
+    const size_t bytesAfterAbort = client->written.size();
+    LocalProcess::EndCurrentKernelReport();
+    EXPECT_EQ(client->written.size(), bytesAfterAbort);
+
+    heads = ReadPacketHeads(client->written);
+    ASSERT_EQ(heads.size(), 4U);
+    EXPECT_EQ(heads[3].type, PacketType::KERNEL_REPORT_ABORT);
 }

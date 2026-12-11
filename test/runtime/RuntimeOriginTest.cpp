@@ -21,6 +21,7 @@
 #include "runtime/RuntimeConfig.h"
 #undef private
 #include "mockcpp/mockcpp.hpp"
+#include "runtime/inject_helpers/DeviceContext.h"
 
 namespace {
 rtError_t GetVisibleDeviceIdByLogicDeviceIdStub(int32_t logicDeviceId, int32_t *visibleDeviceId) {
@@ -83,4 +84,38 @@ TEST(RuntimeOrigin, get_visible_device_id_by_logic_device_id_forwards_call) {
     EXPECT_EQ(rtGetVisibleDeviceIdByLogicDeviceIdOrigin(23, &visibleDeviceId), RT_ERROR_NONE);
     EXPECT_EQ(visibleDeviceId, 1023);
     GlobalMockObject::verify();
+}
+
+TEST(DeviceContext, c2c_ctrl_range_is_reusable_and_cleared_on_reset) {
+    DeviceContext firstDevice;
+    DeviceContext secondDevice;
+    constexpr uint64_t firstBase = 0x1000;
+    constexpr uint64_t secondBase = 0x2000;
+    constexpr uint32_t firstSize = 32;
+    constexpr uint32_t secondSize = 64;
+
+    EXPECT_EQ(firstDevice.GetC2cCtrlRange().base, 0U);
+    firstDevice.RememberC2cCtrlRange(firstBase, firstSize);
+    secondDevice.RememberC2cCtrlRange(secondBase, secondSize);
+    firstDevice.RememberC2cCtrlRange(0, firstSize);
+    firstDevice.RememberC2cCtrlRange(secondBase, 0);
+    firstDevice.RememberC2cCtrlRange(UINT64_MAX, firstSize);
+
+    const auto firstSnapshot = firstDevice.GetC2cCtrlRange();
+    const auto repeatedSnapshot = firstDevice.GetC2cCtrlRange();
+    const auto secondSnapshot = secondDevice.GetC2cCtrlRange();
+    EXPECT_EQ(firstSnapshot.base, firstBase);
+    EXPECT_EQ(firstSnapshot.size, firstSize);
+    EXPECT_EQ(repeatedSnapshot.base, firstBase);
+    EXPECT_EQ(repeatedSnapshot.size, firstSize);
+    EXPECT_EQ(secondSnapshot.base, secondBase);
+    EXPECT_EQ(secondSnapshot.size, secondSize);
+    EXPECT_EQ(secondDevice.GetC2cCtrlRange().base, secondBase);
+    EXPECT_EQ(secondDevice.GetC2cCtrlRange().size, secondSize);
+
+    firstDevice.AdvanceContextGeneration();
+    EXPECT_EQ(firstDevice.GetC2cCtrlRange().base, 0U);
+    EXPECT_EQ(firstDevice.GetC2cCtrlRange().size, 0U);
+    EXPECT_EQ(secondDevice.GetC2cCtrlRange().base, secondBase);
+    EXPECT_EQ(secondDevice.GetC2cCtrlRange().size, secondSize);
 }

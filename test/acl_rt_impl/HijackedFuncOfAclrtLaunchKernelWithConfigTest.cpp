@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 #include <cstdlib>
+#include <cstring>
 #include "mockcpp/mockcpp.hpp"
 #define private public
 #define protected public
@@ -28,6 +29,10 @@
 #include "runtime/inject_helpers/ProfConfig.h"
 #include "core/FuncSelector.h"
 #include "runtime/inject_helpers/DBITask.h"
+#include "runtime/inject_helpers/InstrReport.h"
+#include "core/LocalProcess.h"
+#include "runtime/inject_helpers/MemGuard.h"
+#include "runtime/inject_helpers/SyncStreamWithInterrupt.h"
 #include "core/FunctionLoader.h"
 using namespace std;
 
@@ -59,6 +64,59 @@ TEST_F(HijackedFuncOfAclrtLaunchKernelWithConfigTest, input_nullptr_then_test_ca
     FuncSelector::Instance().Set(ToolType::SANITIZER);
     HijackedFuncOfAclrtLaunchKernelWithConfigImpl inst;
     ASSERT_EQ(inst.Call(nullptr, 3, nullptr, nullptr, nullptr, nullptr), ACL_SUCCESS);
+}
+
+TEST_F(HijackedFuncOfAclrtLaunchKernelWithConfigTest, sanitizer_reuses_finalized_args_handle_without_changing_user_args)
+{
+    FuncSelector::Instance().Set(ToolType::SANITIZER);
+    auto cachedArgs = std::static_pointer_cast<ArgsHandleContext>(argsBinCtx_);
+    uintptr_t userArg = 0x1234;
+    cachedArgs->CacheArgsAppendOp(&userArg, sizeof(userArg), nullptr);
+    cachedArgs->Finalize();
+
+    static uint8_t recordBuffers[2];
+    static std::vector<uint32_t> recordedSizes;
+    static std::vector<uintptr_t> appendedArgs[2];
+    recordedSizes.clear();
+    for (auto &args : appendedArgs) {
+        args.clear();
+    }
+    MOCKER(&BindSigIntHandler).stubs();
+    MOCKER(&SkipSanitizer).stubs().will(returnValue(false));
+    MOCKER(&ReportKernelSummary, void(*)(LaunchContextSP)).stubs();
+    MOCKER(&aclrtGetDeviceImplOrigin).stubs().will(returnValue(ACL_SUCCESS));
+    MOCKER(&LocalProcess::NotifyKernelBinary).stubs().will(returnValue(static_cast<ssize_t>(0)));
+    MOCKER(&MemoryGuard::FillAllMemGuard).stubs();
+    MOCKER(&RunDBITask, FuncContextSP(*)(const LaunchContextSP &)).stubs().will(returnValue(FuncContextSP{}));
+    MOCKER(InitSanitizerLaunch).expects(exactly(2)).will(invoke(+[](uint64_t, const LaunchRecordParams *params) {
+        recordedSizes.push_back(params->argsSize);
+        return &recordBuffers[recordedSizes.size() - 1];
+    }));
+    MOCKER(&aclrtKernelArgsInitImplOrigin).expects(exactly(2)).will(invoke(+[](aclrtFuncHandle, aclrtArgsHandle *handle) {
+        *handle = &recordBuffers[recordedSizes.size() - 1];
+        return ACL_SUCCESS;
+    }));
+    MOCKER(&aclrtKernelArgsAppendImplOrigin).stubs().will(invoke(+[](
+        aclrtArgsHandle handle, void *param, size_t size, aclrtParamHandle *) {
+        uintptr_t value{};
+        EXPECT_EQ(size, sizeof(value));
+        if (size == sizeof(value)) {
+            std::memcpy(&value, param, sizeof(value));
+            appendedArgs[static_cast<uint8_t *>(handle) - recordBuffers].push_back(value);
+        }
+        return ACL_SUCCESS;
+    }));
+    MOCKER(&aclrtKernelArgsFinalizeImplOrigin).expects(exactly(2)).will(returnValue(ACL_SUCCESS));
+
+    for (size_t launchIndex = 0; launchIndex < 2; ++launchIndex) {
+        HijackedFuncOfAclrtLaunchKernelWithConfigImpl inst;
+        inst.Pre(funcHandle_, 3, &placeholder_, nullptr, argsHandle_, nullptr);
+        EXPECT_EQ(inst.argsHandle_, &recordBuffers[launchIndex]);
+        EXPECT_EQ(appendedArgs[launchIndex],
+            (std::vector<uintptr_t>{userArg, reinterpret_cast<uintptr_t>(&recordBuffers[launchIndex])}));
+    }
+    EXPECT_EQ(recordedSizes, (std::vector<uint32_t>{sizeof(userArg), sizeof(userArg)}));
+    EXPECT_EQ(cachedArgs->GetParams().size(), 1U);
 }
 
 TEST_F(HijackedFuncOfAclrtLaunchKernelWithConfigTest, call_function_msprof_simulator_init)

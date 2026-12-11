@@ -17,7 +17,9 @@
 
 #include "MemoryDataCollect.h"
 #include "hccl/HcclWindowCollect.h"
+#include <algorithm>
 #include <cinttypes>
+#include <cstring>
 #include <elf.h>
 #include <map>
 #include <unordered_map>
@@ -482,7 +484,12 @@ void ReportMalloc(uint64_t addr, uint64_t size, MemInfoSrc memInfoSrc, MemInfoDe
     record.infoDesc = memInfoDesc;
     record.paramsNo = paramsNo;
     MemoryManage::Instance().CacheMemory<MemoryOpType::MALLOC>(record.dstAddr, record.infoSrc, record.memSize);
-    LocalDevice::Local().Notify(Serialize(head, record));
+    // 本次 launch 合成的辅助记录随回放归组，保留 EXTRA 的 DFX 内存语义。
+    if (memInfoSrc == MemInfoSrc::BYPASS || memInfoSrc == MemInfoSrc::EXTRA) {
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
+    } else {
+        LocalDevice::Local().Notify(Serialize(head, record));
+    }
 }
 
 void ReportFree(uint64_t addr, MemInfoSrc memInfoSrc, MemInfoDesc memInfoDesc, uint64_t paramsNo)
@@ -495,7 +502,12 @@ void ReportFree(uint64_t addr, MemInfoSrc memInfoSrc, MemInfoDesc memInfoDesc, u
     record.infoDesc = memInfoDesc;
     record.paramsNo = paramsNo;
     MemoryManage::Instance().CacheMemory<MemoryOpType::FREE>(record.dstAddr, record.infoSrc);
-    LocalDevice::Local().Notify(Serialize(head, record));
+    // 本次 launch 合成的辅助记录随回放归组，保留 EXTRA 的 DFX 内存语义。
+    if (memInfoSrc == MemInfoSrc::BYPASS || memInfoSrc == MemInfoSrc::EXTRA) {
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
+    } else {
+        LocalDevice::Local().Notify(Serialize(head, record));
+    }
 }
 
 void ReportMemset(uint64_t addr, uint64_t size, MemInfoSrc memInfoSrc, MemInfoDesc memInfoDesc, uint64_t paramsNo)
@@ -508,7 +520,12 @@ void ReportMemset(uint64_t addr, uint64_t size, MemInfoSrc memInfoSrc, MemInfoDe
     record.memSize = size;
     record.infoDesc = memInfoDesc;
     record.paramsNo = paramsNo;
-    LocalDevice::Local().Notify(Serialize(head, record));
+    // 本次 launch 合成的辅助记录随回放归组，保留 EXTRA 的 DFX 内存语义。
+    if (memInfoSrc == MemInfoSrc::BYPASS || memInfoSrc == MemInfoSrc::EXTRA) {
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
+    } else {
+        LocalDevice::Local().Notify(Serialize(head, record));
+    }
 }
 
 void ReportOpMallocInfo(const rtArgsEx_t *const argsInfo, KernelContext::OpMemInfo &opMemInfo)
@@ -602,6 +619,15 @@ void ReportOpFreeInfo(KernelContext::OpMemInfo &opMemInfo)
     MemoryManage::Instance().UpdateMemoryOp();
 }
 
+inline bool ReadTilingAddress(const AclrtLaunchArgsInfo &args, size_t offset, uint64_t &address) {
+    if (offset > args.argsSize || args.argsSize - offset < sizeof(address)) {
+        return false;
+    }
+    std::copy_n(static_cast<const unsigned char *>(args.hostArgs) + offset, sizeof(address),
+        reinterpret_cast<unsigned char *>(&address));
+    return true;
+}
+
 void ReportOpMallocInfo(const AclrtLaunchArgsInfo &launchArgs, OpMemInfo &opMemInfo)
 {
     if (launchArgs.hostArgs == nullptr) {
@@ -655,8 +681,11 @@ void ReportOpMallocInfo(const AclrtLaunchArgsInfo &launchArgs, OpMemInfo &opMemI
         if (launchArgs.tilingAddrOffset == 0U) {
             return;
         }
-        uint64_t tilingAddr = buff[launchArgs.tilingAddrOffset / sizeof(uintptr_t)];
-        if (tilingAddr == 0U || opMemInfo.tilingDataSize == 0U) {
+        uint64_t tilingAddr = 0;
+        if (!ReadTilingAddress(launchArgs, launchArgs.tilingAddrOffset, tilingAddr)) {
+            return;
+        }
+        if (tilingAddr == 0U || opMemInfo.tilingDataSize == 0U || opMemInfo.tilingDataSize > UINT64_MAX - 31U) {
             return;
         }
         // ArgsArray 的 hostArgs 只含各参数指针值，不含 tiling 数据区，
@@ -669,6 +698,9 @@ void ReportOpMallocInfo(const AclrtLaunchArgsInfo &launchArgs, OpMemInfo &opMemI
             opMemInfo.uniqueAddrInfos.begin(), {tilingAddr, tilingSize, memInfoSrc, MemInfoDesc::TILING});
         return;
     }
+    if (launchArgs.placeHolderArray == nullptr) {
+        return;
+    }
     /// 所有placeHolderArray中最大的addrOffset对应的是tilingAddr地址偏移，此时的dataOffset为tilingData偏移
     uint32_t tilingDataOffset{};
     uint32_t tilingAddrOffset{};
@@ -678,10 +710,20 @@ void ReportOpMallocInfo(const AclrtLaunchArgsInfo &launchArgs, OpMemInfo &opMemI
             tilingDataOffset = launchArgs.placeHolderArray[i].dataOffset;
         }
     }
-    uint64_t tilingAddr = buff[tilingAddrOffset / sizeof(uintptr_t)];
-    uint64_t tilingArgsSize = launchArgs.argsSize - tilingDataOffset -
-        (DeviceContext::Local().NeedOverflowStatus() ? sizeof(uintptr_t) : 0);
-    uint64_t tilingSize = (std::max(tilingArgsSize, opMemInfo.tilingDataSize) + 31U) / 32U * 32U;  // 加 31 是为了做 32B 对齐处理。
+    uint64_t tilingAddr = 0;
+    if (!ReadTilingAddress(launchArgs, tilingAddrOffset, tilingAddr) || tilingAddr == 0U) {
+        return;
+    }
+    const size_t overflowSlotSize = DeviceContext::Local().NeedOverflowStatus() ? sizeof(uintptr_t) : 0;
+    if (tilingDataOffset > launchArgs.argsSize || overflowSlotSize > launchArgs.argsSize - tilingDataOffset) {
+        return;
+    }
+    uint64_t tilingArgsSize = launchArgs.argsSize - tilingDataOffset - overflowSlotSize;
+    uint64_t tilingSize = std::max(tilingArgsSize, opMemInfo.tilingDataSize);
+    if (tilingSize == 0U || tilingSize > UINT64_MAX - 31U) {
+        return;
+    }
+    tilingSize = (tilingSize + 31U) / 32U * 32U;  // 加 31 是为了做 32B 对齐处理。
     // 输入输出tensor有两种上报路径，如果不通过setExeptionExtInfo上报，那么通过rtMalloc拿到tensor信息
     // tilling信息总是通过RtKernelLaunchWithHandleV2获取，此时需要把tillin信息上报来源设置为DEVICE
     // 和tensor信息保持一致
@@ -726,11 +768,11 @@ void ReportSectionsMalloc(uint64_t pcStartAddr, std::vector<Elf64_Shdr> const &h
         record.memSize = header.sh_size;
         record.infoDesc = MemInfoDesc::SECTION;
         MemoryManage::Instance().CacheMemory<MemoryOpType::MALLOC>(record.dstAddr, record.infoSrc, record.memSize);
-        LocalDevice::Local().Notify(Serialize(head, record));
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
 
         // 需要通过 memset 将这片内存标记为已初始化的状态，防止初始化检测产生误报
         record.type = MemOpType::STORE;
-        LocalDevice::Local().Notify(Serialize(head, record));
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
     }
 }
 
@@ -754,7 +796,7 @@ void ReportSectionsFree(uint64_t pcStartAddr, std::vector<Elf64_Shdr> const &hea
         record.dstAddr = pcStartAddr + header.sh_addr;
         record.infoDesc = MemInfoDesc::SECTION;
         MemoryManage::Instance().CacheMemory<MemoryOpType::FREE>(record.dstAddr, record.infoSrc);
-        LocalDevice::Local().Notify(Serialize(head, record));
+        LocalDevice::Local().NotifyKernelReport(Serialize(head, record));
     }
 }
 

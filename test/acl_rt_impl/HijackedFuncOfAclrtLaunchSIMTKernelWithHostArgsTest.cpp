@@ -177,9 +177,9 @@ static void ReportSectionsMallocStub(uint64_t pcStartAddr, std::vector<Elf64_Shd
     g_sectionOrder.sectionsCallSeq = ++g_sectionOrder.callSeq;
 }
 
-static uint8_t *SanitizerInitStub(uint64_t blockDim)
-{
+static uint8_t *SanitizerInitStub(uint64_t blockDim, const LaunchRecordParams *params) {
     (void)blockDim;
+    EXPECT_NE(params, nullptr);
     g_sectionOrder.sanitizerInitCallSeq = ++g_sectionOrder.callSeq;
     return nullptr;
 }
@@ -207,7 +207,7 @@ TEST_F(HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsTest, sanitizer_pre_expect
     GetSectionHeadersVecFn getSectionHeadersFn = &GetSectionHeaders;
     MOCKER(getSectionHeadersFn).stubs().will(invoke(GetSectionHeadersStub));
     MOCKER(ReportSectionsMalloc).stubs().will(invoke(ReportSectionsMallocStub));
-    MOCKER(__sanitizer_init).stubs().will(invoke(SanitizerInitStub));
+    MOCKER(InitSanitizerLaunch).stubs().will(invoke(SanitizerInitStub));
 
     HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl inst;
     aclrtLaunchKernelCfg cfg{};

@@ -54,7 +54,14 @@ class MemoryGuard : public Singleton<MemoryGuard, false> {
 public:
     friend class Singleton<MemoryGuard, false>;
 
+    // HCCL 共享内存 peer access（peer_write/peer_read）场景的业务全局对象可能在工具静态析构之后释放设备内存，
+    // 守护表需存活到进程退出
+    static MemoryGuard &Instance();
+
     void Init();
+#if defined(__BUILD_TESTS__)
+    void AddGuardBlockForTest(int32_t deviceId, void *userAddr);
+#endif
     /**
      * @brief 设置前后保护区大小
      * @param frontSize 前保护区字节数

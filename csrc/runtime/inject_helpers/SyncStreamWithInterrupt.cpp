@@ -21,7 +21,7 @@
 #include "utils/InjectLogger.h"
 #include "utils/signal.h"
 #include "SyncStreamWithInterrupt.h"
-
+#include "LocalDevice.h"
 namespace {
 
 volatile bool g_killRunningKernel = false;
@@ -71,9 +71,26 @@ aclError SyncStreamWithInterrupt(aclrtStream stream) {
     return ret;
 }
 
+KernelReportScope::KernelReportScope(aclError syncResult) {
+    if (syncResult == ACL_SUCCESS) {
+        auto &connection = LocalDevice::Local();
+        if (connection.BeginKernelReport()) {
+            connection_ = &connection;
+        }
+    }
+}
+
+KernelReportScope::~KernelReportScope() {
+    if (connection_ != nullptr) {
+        connection_->EndKernelReport();
+    }
+}
+
 void ExitAfterProcess(void) {
     // 若当前 kernel 已经被 Ctrl-C，则在处理完当前 kernel 数据后直接退出
     if (g_killRunningKernel) {
+        // 后处理已完成，先结束当前回传组；SIGINT 默认终止不会执行作用域析构
+        LocalProcess::EndCurrentKernelReport();
         int ret = raise(SIGINT);
         if (ret != 0) {
             ERROR_LOG("raise SIGINT failed ret %d", ret);

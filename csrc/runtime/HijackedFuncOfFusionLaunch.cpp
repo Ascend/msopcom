@@ -27,14 +27,12 @@
 #include "runtime/inject_helpers/MemoryDataCollect.h"
 #include "runtime/inject_helpers/MemGuard.h"
 #include "runtime/inject_helpers/SyncStreamWithInterrupt.h"
+#include "runtime/inject_helpers/ThreadContext.h"
 
 namespace {
-// 参数视图指向本次 fusion launch 的局部副本；离开前清空参数元数据并恢复临时修改的三个标量字段。
+// 参数视图指向本次 fusion launch 的局部副本；离开前清空参数元数据。
 struct FusionContextCleanup {
     KernelContext &context = KernelContext::Instance();
-    uint32_t argsSize = context.GetArgsSize();
-    uint32_t paramNum = context.GetKernelParamNum();
-    uint32_t simtUb = context.GetSimtUbDynamicSize();
     bool active = true;
     // 清理操作可重复调用；显式清理后，析构兜底不会再次修改上下文。
     void Clean()
@@ -42,9 +40,6 @@ struct FusionContextCleanup {
         if (!active) { return; }
         active = false;
         context.ClearArgsInfo();
-        context.SetArgsSize(argsSize);
-        context.SetKernelParamNum(paramNum);
-        context.SetSimtUbDynamicSize(simtUb);
     }
     ~FusionContextCleanup() { Clean(); }
 };
@@ -85,14 +80,13 @@ bool InstrumentFusion(FusionLaunchArgs &launch)
 
 // 调用原始 rtFusionLaunch 后，同步流、检查保护区并处理检测记录，最后释放 device 记录区。
 // 即使 rtFusionLaunch 或流同步返回错误，也沿用其他 launch hook 的后处理流程。
-void ProcessFusionRecords(rtStream_t stream, FusionLaunchArgs &launch,
-    KernelContext::OpMemInfo &info, uint8_t *record)
-{
-    SyncStreamWithInterrupt(stream);
+void ProcessFusionRecords(rtStream_t stream, FusionLaunchArgs &launch, KernelContext::OpMemInfo &info, uint8_t *record,
+    const LaunchRecordParams &params) {
+    const KernelReportScope reportScope(SyncStreamWithInterrupt(stream));
     MemoryGuard::Instance().CheckAllMemGuard();
     // 与其他 launch hook 一致：提交/同步报错也处理已有记录，并完成 finalize 状态清理。
     ReportOpMallocInfo(launch.KernelArgs(), info);
-    __sanitizer_finalize(record, launch.BlockDim());
+    FinalizeSanitizerLaunch(record, launch.BlockDim(), &params);
     DevMemManager::Instance().Free();
 }
 } // namespace
@@ -125,7 +119,7 @@ rtError_t HijackedFuncOfFusionLaunch::Call(void *fusionInfo, rtStream_t stm, rtF
         WARN_LOG("Fusion AIC binary unavailable for dynamic instrumentation.");
         return forward();
     }
-    // 修改上下文前保存标量字段；回退调用原始函数前也必须清理局部参数视图。
+    // 回退调用原始函数前也必须清理局部参数视图。
     FusionContextCleanup contextCleanup;
     auto forwardWithContext = [&]() {
         contextCleanup.Clean();
@@ -134,6 +128,7 @@ rtError_t HijackedFuncOfFusionLaunch::Call(void *fusionInfo, rtStream_t stm, rtF
     // 登记 kernel 身份和本次运行信息，建立 launch 上下文。
     context.AddLaunchEvent(aic.hdl, aic.tilingKey, launch.BlockDim(), launch.KernelArgs(), stm);
     const auto launchId = context.GetLaunchId();
+    const auto deviceId = ThreadContext::Instance().GetDeviceId();
     /*
     原始总长度 S：调用者参数缓冲区的全部字节数，可能包括内联数据。不是新增记录指针的位置，不能直接拿来设置这里的参数头长度
     HeadSize() H：内联数据之前的原参数头长度；无内联描述时为原始总长度。用于确定需要保留的原头部范围
@@ -145,10 +140,6 @@ rtError_t HijackedFuncOfFusionLaunch::Call(void *fusionInfo, rtStream_t stm, rtF
     [40, 48)       工具新增的记录缓冲区地址，长度 8 字节
     [48, 79)       搬移后的原内联数据
     */
-    context.SetArgsSize(launch.RecordOffset()); // 把对齐后的原参数头长度写入工具上下文
-    // SetKernelParamNum(R/8) 是工具使用的参数槽数量，不等于 tensor 个数，头部还可能包含工作区、预留槽及对齐补齐。
-    // 它不包含新增记录指针自身，也不把后面的内联数据计入其中。
-    context.SetKernelParamNum(launch.RecordOffset() / sizeof(uint64_t));
     // fusion场景的args不是rtArgsEx_t，传nullptr，tiling由SetTiling处理
     context.ParseMetaDataFromBinary(binary, nullptr);
     auto &info = context.GetOpMemInfo();
@@ -204,8 +195,10 @@ rtError_t HijackedFuncOfFusionLaunch::Call(void *fusionInfo, rtStream_t stm, rtF
     // 使用本次动态 UB 大小初始化 device 记录区。
     auto &memory = DevMemManager::Instance();
     memory.SetSkipKernelFlag(false);
-    context.SetSimtUbDynamicSize(launch.DynUbufSize()); // 避免沿用前次 launch 的值
-    uint8_t *record = __sanitizer_init(launch.BlockDim());
+    const uint32_t recordOffset = launch.RecordOffset();
+    const LaunchRecordParams params{recordOffset, static_cast<uint32_t>(recordOffset / sizeof(uint64_t)),
+        launch.DynUbufSize(), deviceId, launchId, event.kernelName};
+    uint8_t *record = InitSanitizerLaunch(launch.BlockDim(), &params);
     if (!record || !launch.AppendRecord(record)) {
         // 回退前复位初始化标志，释放记录区，并配对清理已上报的内存和临时上下文。
         memory.SetMemoryInitFlag(false);
@@ -219,7 +212,7 @@ rtError_t HijackedFuncOfFusionLaunch::Call(void *fusionInfo, rtStream_t stm, rtF
     context.ReportKernelBinary(KernelContext::KernelHandlePtr{event.hdl});
     // 保留 CCU 描述、子任务顺序、tilingKey、全部 launch 属性及原 stream，只有AIC的hdl是插桩后的。
     const rtError_t ret = OriginCall(launch.Tasks(), stm, launch.Args());
-    ProcessFusionRecords(stm, launch, launchInfo, record);
+    ProcessFusionRecords(stm, launch, launchInfo, record, params);
     // ExitAfterProcess 可能触发 SIGINT 退出，必须在此前显式清理，不能仅依赖栈对象析构。
     memoryCleanup.Clean();
     contextCleanup.Clean();

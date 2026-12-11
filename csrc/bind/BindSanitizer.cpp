@@ -22,12 +22,14 @@
 #include "ascendcl/AscendclOrigin.h"
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "acl_rt_impl/HijackedFunc.h"
+#include "acl_rt_impl/KernelHookDispatch.h"
 #include "core/FuncSelector.h"
 #include "hccl/HcclOrigin.h"
 #include "core/HijackedLayerManager.h"
 #include "runtime.h"
 #include "runtime/HijackedFunc.h"
 #include "runtime/RuntimeOrigin.h"
+#include "runtime/inject_helpers/DeviceContext.h"
 #include "runtime/inject_helpers/LocalDevice.h"
 #include "runtime/inject_helpers/MemoryDataCollect.h"
 #include "runtime/inject_helpers/MsTx.h"
@@ -124,6 +126,7 @@ void __attribute__ ((constructor)) HijackedCtor()
     REGISTER_FUNCTION("runtime", rtCtxGetOverflowAddr);
     REGISTER_FUNCTION("runtime", rtDeviceSetLimit);
     REGISTER_FUNCTION("ascend_dump", AdumpGetDFXInfoAddrForDynamic);
+    REGISTER_FUNCTION("ascend_dump", AdumpGetDFXInfoAddrForStatic);
     HcclOriginCtor();
     RuntimeOriginCtor();
     AscendclOriginCtor();
@@ -318,6 +321,18 @@ void *AdumpGetDFXInfoAddrForDynamic(uint32_t space, uint64_t &atomicIndex)
         HijackedCtor();
     }
     HijackedFuncOfAdumpGetDFXInfoAddrForDynamic instance;
+    return instance.Call(space, atomicIndex);
+}
+
+void *AdumpGetDFXInfoAddrForStatic(uint32_t space, uint64_t &atomicIndex)
+{
+    PRINT_ENTER_INSTRUMENTOR;
+    if (!g_isCtorDone) {
+        // In "ACL_RT_KERNEL_LAUNCH" scenario rtDevBinaryRegister() is invoked before main() and HijackedCtor().
+        // HijackedCtor() needs to be invoked manually before rtDevBinaryRegister()
+        HijackedCtor();
+    }
+    HijackedFuncOfAdumpGetDFXInfoAddrForStatic instance;
     return instance.Call(space, atomicIndex);
 }
 
@@ -638,6 +653,36 @@ rtError_t rtCtxGetOverflowAddr(void **overflowAddr)
     return instance.Call(overflowAddr);
 }
 
+RTS_API rtError_t rtGetC2cCtrlAddr(uint64_t *addr, uint32_t *len) {
+    const auto ret = rtGetC2cCtrlAddrOrigin(addr, len);
+    if (ret == RT_ERROR_NONE && addr != nullptr && len != nullptr) {
+        int32_t deviceId = -1;
+        if (aclrtGetDeviceImplOrigin(&deviceId) == ACL_SUCCESS && deviceId >= 0) {
+            DeviceContext::Instance(deviceId).RememberC2cCtrlRange(*addr, *len);
+            DEBUG_LOG("rtGetC2cCtrlAddr: device=%d base=0x%llx size=%u", deviceId,
+                static_cast<unsigned long long>(*addr), *len);
+        }
+    }
+    return ret;
+}
+
+extern "C" aclError aclrtGetHardwareSyncAddrImpl(void **addr)
+{
+    const auto ret = aclrtGetHardwareSyncAddrImplOrigin(addr);
+    if (ret == ACL_SUCCESS && addr != nullptr && *addr != nullptr) {
+        int32_t deviceId = -1;
+        if (aclrtGetDeviceImplOrigin(&deviceId) == ACL_SUCCESS && deviceId >= 0) {
+            // 硬件同步地址对应 8 字节寄存器，无需额外调用 Runtime 查询长度。
+            constexpr uint32_t size = 8;
+            const auto base = reinterpret_cast<uint64_t>(*addr);
+            DeviceContext::Instance(deviceId).RememberC2cCtrlRange(base, size);
+            DEBUG_LOG("aclrtGetHardwareSyncAddrImpl: device=%d base=0x%llx size=%u", deviceId,
+                static_cast<unsigned long long>(base), size);
+        }
+    }
+    return ret;
+}
+
 aclError aclrtSetDeviceImpl(int32_t deviceId)
 {
     LayerGuard guard(HijackedLayerManager::Instance(), __func__);
@@ -771,10 +816,8 @@ aclError aclrtLaunchKernelWithHostArgsImpl(aclrtFuncHandle funcHandle, uint32_t 
     aclrtPlaceHolderInfo *placeHolderArray, size_t placeHolderNum)
 
 {
-    PRINT_ENTER_INSTRUMENTOR;
-    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
-    HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl instance;
-    return instance.Call(funcHandle, blockDim, stream, cfg, hostArgs, argsSize, placeHolderArray, placeHolderNum);
+    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithHostArgsImpl>(
+        __func__, funcHandle, blockDim, stream, cfg, hostArgs, argsSize, placeHolderArray, placeHolderNum);
 }
 
 aclError aclrtLaunchSIMTKernelWithHostArgsImpl(void *func, dim3 gridDim, dim3 blockDim, size_t dynUbufSize,
@@ -782,32 +825,24 @@ aclError aclrtLaunchSIMTKernelWithHostArgsImpl(void *func, dim3 gridDim, dim3 bl
     aclrtPlaceHolderInfo *placeHolderArray, size_t placeHolderNum)
 
 {
-    PRINT_ENTER_INSTRUMENTOR;
-    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
-    HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl instance;
-    return instance.Call(func, gridDim, blockDim, dynUbufSize,
-        stream, cfg, hostArgs, argsSize, placeHolderArray, placeHolderNum);
+    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchSIMTKernelWithHostArgsImpl>(__func__, func,
+        gridDim, blockDim, dynUbufSize, stream, cfg, hostArgs, argsSize, placeHolderArray, placeHolderNum);
 }
 
 aclError aclrtLaunchSIMTKernelWithArgsArrayImpl(void *func, dim3 gridDim, dim3 blockDim,
     size_t dynUbufSize, aclrtStream stream, aclrtLaunchKernelCfg *cfg, void **args)
 
 {
-    PRINT_ENTER_INSTRUMENTOR;
-    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
-    HijackedFuncOfAclrtLaunchSIMTKernelWithArgsArrayImpl instance;
-    return instance.Call(func, gridDim, blockDim, dynUbufSize,
-        stream, cfg, args);
+    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchSIMTKernelWithArgsArrayImpl>(
+        __func__, func, gridDim, blockDim, dynUbufSize, stream, cfg, args);
 }
 
 aclError aclrtLaunchKernelWithArgsArrayImpl(
     void *func, uint32_t numBlocks, aclrtStream stream, aclrtLaunchKernelCfg *cfg, void **args)
 
 {
-    PRINT_ENTER_INSTRUMENTOR;
-    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
-    HijackedFuncOfAclrtLaunchKernelWithArgsArrayImpl instance;
-    return instance.Call(func, numBlocks, stream, cfg, args);
+    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithArgsArrayImpl>(
+        __func__, func, numBlocks, stream, cfg, args);
 }
 
 aclError aclrtBinaryLoadImpl(const aclrtBinary binary, aclrtBinHandle *binHandle)
@@ -853,8 +888,8 @@ aclError aclrtBinaryGetFunctionByEntryImpl(aclrtBinHandle binHandle, uint64_t fu
 
 aclError aclrtKernelArgsInitImpl(aclrtFuncHandle funcHandle, aclrtArgsHandle *argsHandle)
 {
-    HijackedFuncOfAclrtKernelArgsInitImpl instance;
-    return instance.Call(funcHandle, argsHandle);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsInitImpl>(
+        nullptr, funcHandle, argsHandle);
 }
 
 aclError aclrtRegisterCpuFuncImpl(const aclrtBinHandle binHandle, const char *funcName, const char *kernelName, aclrtFuncHandle *funcHandle)
@@ -866,69 +901,62 @@ aclError aclrtRegisterCpuFuncImpl(const aclrtBinHandle binHandle, const char *fu
 
 aclError aclrtKernelArgsFinalizeImpl(aclrtArgsHandle argsHandle)
 {
-    HijackedFuncOfAclrtKernelArgsFinalizeImpl instance;
-    return instance.Call(argsHandle);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsFinalizeImpl>(
+        nullptr, argsHandle);
 }
 
 aclError aclrtKernelArgsAppendImpl(aclrtArgsHandle argsHandle, void *param, size_t paramSize, aclrtParamHandle *paramHandle)
 {
-    HijackedFuncOfAclrtKernelArgsAppendImpl instance;
-    return instance.Call(argsHandle, param, paramSize, paramHandle);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsAppendImpl>(
+        nullptr, argsHandle, param, paramSize, paramHandle);
 }
 
 aclError aclrtKernelArgsParaUpdateImpl(aclrtArgsHandle argsHandle, aclrtParamHandle paramHandle, void *param, size_t paramSize)
 {
-    HijackedFuncOfAclrtKernelArgsParaUpdateImpl instance;
-    return instance.Call(argsHandle, paramHandle, param, paramSize);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsParaUpdateImpl>(
+        nullptr, argsHandle, paramHandle, param, paramSize);
 }
 
 aclError aclrtKernelArgsAppendPlaceHolderImpl(aclrtArgsHandle argsHandle, aclrtParamHandle *paramHandle)
 {
-    HijackedFuncOfAclrtKernelArgsAppendPlaceHolderImpl instance;
-    return instance.Call(argsHandle, paramHandle);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsAppendPlaceHolderImpl>(
+        nullptr, argsHandle, paramHandle);
 }
 
 aclError aclrtKernelArgsGetPlaceHolderBufferImpl(aclrtArgsHandle argsHandle, aclrtParamHandle paramHandle,
                                                  size_t dataSize, void **bufferAddr)
 {
-    HijackedFuncOfAclrtKernelArgsGetPlaceHolderBufferImpl instance;
-    return instance.Call(argsHandle, paramHandle, dataSize, bufferAddr);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsGetPlaceHolderBufferImpl>(
+        nullptr, argsHandle, paramHandle, dataSize, bufferAddr);
 }
 
 aclError aclrtLaunchKernelWithConfigImpl(aclrtFuncHandle funcHandle, uint32_t blockDim,
                                          aclrtStream stream, aclrtLaunchKernelCfg *cfg,
                                          aclrtArgsHandle argsHandle, void *reserve)
 {
-    PRINT_ENTER_INSTRUMENTOR;
-    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
-    HijackedFuncOfAclrtLaunchKernelWithConfigImpl instance;
-    return instance.Call(funcHandle, blockDim, stream, cfg, argsHandle, reserve);
+    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelWithConfigImpl>(
+        __func__, funcHandle, blockDim, stream, cfg, argsHandle, reserve);
 }
 
 aclError aclrtLaunchKernelImpl(aclrtFuncHandle funcHandle, uint32_t blockDim, const void *argsData,
                                size_t argsSize, aclrtStream stream)
 {
-    PRINT_ENTER_INSTRUMENTOR;
-    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
-    HijackedFuncOfAclrtLaunchKernelImpl instance;
-    return instance.Call(funcHandle, blockDim, argsData, argsSize, stream);
+    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelImpl>(
+        __func__, funcHandle, blockDim, argsData, argsSize, stream);
 }
 
 aclError aclrtLaunchKernelV2Impl(aclrtFuncHandle funcHandle, uint32_t numBlocks, const void *argsData,
                                   size_t argsSize, aclrtLaunchKernelCfg *cfg, aclrtStream stream)
 {
-    PRINT_ENTER_INSTRUMENTOR;
-    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
-    HijackedFuncOfAclrtLaunchKernelV2Impl instance;
-    return instance.Call(funcHandle, numBlocks, argsData, argsSize, cfg, stream);
+    return func_injection::CallKernelLaunchHook<HijackedFuncOfAclrtLaunchKernelV2Impl>(
+        __func__, funcHandle, numBlocks, argsData, argsSize, cfg, stream);
 }
 
 aclError aclrtKernelArgsInitByUserMemImpl(aclrtFuncHandle funcHandle, aclrtArgsHandle argsHandle,
                                           void *userHostMem, size_t actualArgsSize)
 {
-    PRINT_ENTER_INSTRUMENTOR;
-    HijackedFuncOfAclrtKernelArgsInitByUserMemImpl instance;
-    return instance.Call(funcHandle, argsHandle, userHostMem, actualArgsSize);
+    return func_injection::CallKernelArgsHook<HijackedFuncOfAclrtKernelArgsInitByUserMemImpl>(
+        __func__, funcHandle, argsHandle, userHostMem, actualArgsSize);
 }
 
 aclError aclrtMallocWithCfgImpl(void **devPtr, size_t size, aclrtMemMallocPolicy policy, aclrtMallocConfig *cfg)
