@@ -81,6 +81,7 @@ public:
         injectFuncIdMap_.clear();
         injectInfo_.clear();
         type_ = InstrForCore::MIX;
+        arch_ = InstrForArch::ARCH_ALL;
     }
 
     void Init(const string &archName) {
@@ -89,10 +90,22 @@ public:
         } else if (archName.find("-cube") != std::string::npos) {
             type_ = InstrForCore::CUBE;
         }
+        if (archName.find("dav-c220") != std::string::npos) {
+            arch_ = InstrForArch::ARCH_C220;
+        } else if (archName.find("dav-c310") != std::string::npos) {
+            arch_ = InstrForArch::ARCH_C310;
+        } else if (archName.find("dav-920r1") != std::string::npos) {
+            arch_ = InstrForArch::ARCH_920R1;
+        } else {
+            arch_ = InstrForArch::ARCH_ALL;
+        }
     }
 
     void Bind(InstrType instrType, const string &injectedFuncName, const vector<uint16_t> &paraMask,
-        const InstrForCore type) {
+        const InstrForCore type, InstrForArch archMask) {
+        if ((archMask & arch_) == 0U) {
+            return;
+        }
         if (type_ != InstrForCore::MIX && type != InstrForCore::MIX) {
             // mix op, all ctrl needed
             // vec op, only vec probe
@@ -145,7 +158,8 @@ private:
     vector<string> funcNames_;
     unordered_map<string, uint16_t> injectFuncIdMap_;
     vector<InjectInfo> injectInfo_;
-    InstrForCore type_;
+    InstrForCore type_{InstrForCore::MIX};
+    InstrForArch arch_{InstrForArch::ARCH_ALL};
 };
 
 void WriteToBin(const string &outputData, const string &filepath) {
@@ -167,9 +181,9 @@ void GenerateCtrlBin(const string &outputPath) {
 }
 } // namespace
 
-void Bind(
-    InstrType instrType, const string &injectedFuncName, const vector<uint16_t> &paraMask, const InstrForCore type) {
-    InjectBindHelper::Instance().Bind(instrType, injectedFuncName, paraMask, type);
+void Bind(InstrType instrType, const string &injectedFuncName, const vector<uint16_t> &paraMask,
+    const InstrForCore type, InstrForArch archMask) {
+    InjectBindHelper::Instance().Bind(instrType, injectedFuncName, paraMask, type, archMask);
 }
 
 extern "C" {

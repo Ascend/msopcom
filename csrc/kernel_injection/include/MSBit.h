@@ -511,6 +511,15 @@ enum class InstrType {
     SCATTER_UB_TO_OUT_U16,
     SCATTER_UB_TO_OUT_U32,
     SCATTER_UB_TO_OUT_U64 = 490,
+    MAD_MX_E4M3_E1M2X2 = 501,
+    MAD_MX_E4M3_E2M1X2 = 502,
+    MAD_MX_E5M2_E1M2X2 = 503,
+    MAD_MX_E5M2_E2M1X2 = 504,
+    MAD_MX_HIF4X2_HIF4X2 = 505,
+    MAD_MX_E4M3_HIF4X2 = 506,
+    MAD_MX_E5M2_HIF4X2 = 507,
+    MAD_MX_F16_E2M1X2 = 508,
+    MAD_MX_BF16_E2M1X2 = 509,
     MAX
 };
 
@@ -520,9 +529,26 @@ enum class InstrForCore : uint8_t {
     VEC = 2
 };
 
+enum class InstrForArch : uint8_t {
+    ARCH_C220 = 1U << 0,
+    ARCH_C310 = 1U << 1,
+    ARCH_920R1 = 1U << 2,
+    ARCH_ALL = 0xFFU
+};
+
+inline constexpr InstrForArch operator|(InstrForArch lhs, InstrForArch rhs)
+{
+    return static_cast<InstrForArch>(static_cast<uint8_t>(lhs) | static_cast<uint8_t>(rhs));
+}
+
+inline constexpr uint8_t operator&(InstrForArch lhs, InstrForArch rhs)
+{
+    return static_cast<uint8_t>(static_cast<uint8_t>(lhs) & static_cast<uint8_t>(rhs));
+}
+
 #if !defined(__CCE_IS_AICORE__)
 void Bind(InstrType instrType, const std::string &injectedFuncName, const std::vector<uint16_t> &paraMask,
-    const InstrForCore type = InstrForCore::MIX);
+    const InstrForCore type = InstrForCore::MIX, InstrForArch archMask = InstrForArch::ARCH_ALL);
 #endif
 extern "C" {
 __attribute__((weak)) void MSBitAtInit();

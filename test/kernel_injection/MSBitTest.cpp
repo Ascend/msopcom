@@ -16,6 +16,8 @@
 
 
 #include <dlfcn.h>
+#include <fstream>
+#include <string>
 
 #include <gtest/gtest.h>
 #include "kernel_injection/include/MSBit.h"
@@ -26,7 +28,23 @@ using namespace std;
 
 extern "C" {
 void MSBitStart(const char *output, uint16_t length, const char *archName);
+
+void MSBitAtInit()
+{
+    Bind(InstrType::SCALAR_ATOM_U32, "probe_atom_a5", {1}, InstrForCore::MIX, InstrForArch::ARCH_C310);
+    Bind(InstrType::SCALAR_ATOM_U32, "probe_atom_a6", {0}, InstrForCore::MIX, InstrForArch::ARCH_920R1);
+    Bind(InstrType::MAD_MX_E4M3_E1M2X2, "probe_mad_mx_a6_only", {0, 1, 2, 3}, InstrForCore::MIX,
+        InstrForArch::ARCH_920R1);
 }
+}
+
+namespace {
+string ReadBinaryFile(const string &path)
+{
+    ifstream reader(path, ios::binary);
+    return string((istreambuf_iterator<char>(reader)), istreambuf_iterator<char>());
+}
+} // namespace
 
 TEST(MSBit, bind_probe_func_then_start_expect_gen_ctrl_bin_file)
 {
@@ -35,4 +53,25 @@ TEST(MSBit, bind_probe_func_then_start_expect_gen_ctrl_bin_file)
     MSBitStart(outputPath.c_str(), outputPath.size(), nullptr);
     ASSERT_TRUE(IsPathExists(outputPath));
     RemoveAll(outputPath);
+}
+
+TEST(MSBit, bind_arch_mask_isolates_c310_and_920r1_bindings)
+{
+    string a5Path = "./tmp_ctrl_c310.bin";
+    MSBitStart(a5Path.c_str(), a5Path.size(), "dav-c310-cube");
+    ASSERT_TRUE(IsPathExists(a5Path));
+    string a5Bin = ReadBinaryFile(a5Path);
+    EXPECT_NE(a5Bin.find("probe_atom_a5"), string::npos);
+    EXPECT_EQ(a5Bin.find("probe_atom_a6"), string::npos);
+    EXPECT_EQ(a5Bin.find("probe_mad_mx_a6_only"), string::npos);
+    RemoveAll(a5Path);
+
+    string a6Path = "./tmp_ctrl_920r1.bin";
+    MSBitStart(a6Path.c_str(), a6Path.size(), "dav-920r1-cube");
+    ASSERT_TRUE(IsPathExists(a6Path));
+    string a6Bin = ReadBinaryFile(a6Path);
+    EXPECT_EQ(a6Bin.find("probe_atom_a5"), string::npos);
+    EXPECT_NE(a6Bin.find("probe_atom_a6"), string::npos);
+    EXPECT_NE(a6Bin.find("probe_mad_mx_a6_only"), string::npos);
+    RemoveAll(a6Path);
 }
