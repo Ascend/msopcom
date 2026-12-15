@@ -826,6 +826,8 @@ TEST_F(ProfDataCollectTest, do_post_process)
 
 TEST_F(ProfDataCollectTest, gen_dbi_data_failed)
 {
+    MOCKER_CPP(&DeviceContext::IsAscend950).stubs().will(returnValue(false));
+    MOCKER_CPP(&DeviceContext::IsAscend960).stubs().will(returnValue(false));
     MOCKER(aclrtFreeImplOrigin)
         .stubs()
         .will(returnValue(ACL_ERROR_BAD_ALLOC));
@@ -837,8 +839,7 @@ TEST_F(ProfDataCollectTest, gen_dbi_data_failed)
     MOCKER(aclrtMemcpyImplOrigin)
         .expects(exactly(2))
         .will(returnValue(ACL_ERROR_BAD_ALLOC)).then(returnValue(ACL_SUCCESS));
-    const uint64_t blockMemSize =
-        GetMemoryChartBlockDataSize(DeviceContext::Local().IsAscend950()) + BLOCK_GAP;
+    const uint64_t blockMemSize = MC_BLOCK_DATA_SIZE_SIMD + BLOCK_GAP;
     profDataCollect.GenDBIData(blockMemSize, memInfo);
 
     MOCKER(&LocalProcess::Notify)

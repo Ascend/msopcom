@@ -67,7 +67,8 @@ inline uint64_t GetDbiRecordMemSize(ProfDBIType mode, uint64_t numBlocks, uint64
     switch (mode) {
         case ProfDBIType::MEMORY_CHART: {
             uint64_t coreNum = memoryChartCoreNum == 0 ? GetCoreNumForDbi(numBlocks) : memoryChartCoreNum;
-            const uint64_t blockDataSize = GetMemoryChartBlockDataSize(DeviceContext::Local().IsAscend950());
+            const uint64_t blockDataSize = GetMemoryChartBlockDataSize(
+                DeviceContext::Local().IsAscend950() || DeviceContext::Local().IsAscend960());
             return (blockDataSize + BLOCK_GAP) * coreNum;
         }
         case ProfDBIType::OPERAND_RECORD: {

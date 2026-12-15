@@ -137,27 +137,40 @@ TEST_F(RuntimeHelpersTest, warp_buffer_size_uses_runtime_core_count)
     EXPECT_EQ(blocks, 7U);
 }
 
-class DbiBufferSizeTest : public RuntimeHelpersTest, public testing::WithParamInterface<bool> {};
+struct DbiBufferSizeCase {
+    bool isA5;
+    bool isA6;
+    uint64_t blockDataSize;
+};
+
+class DbiBufferSizeTest : public RuntimeHelpersTest, public testing::WithParamInterface<DbiBufferSizeCase> {};
 
 TEST_P(DbiBufferSizeTest, memory_chart_size_uses_chip_layout_and_runtime_core_count)
 {
-    MOCKER_CPP(&DeviceContext::IsAscend950).expects(once()).will(returnValue(GetParam()));
+    const auto param = GetParam();
+    MOCKER_CPP(&DeviceContext::IsAscend950).expects(once()).will(returnValue(param.isA5));
+    MOCKER_CPP(&DeviceContext::IsAscend960).stubs().will(returnValue(param.isA6));
     uint64_t blocks = 0;
     MOCKER(GetCoreNumForDbi).expects(once()).with(spy(blocks)).will(returnValue(uint64_t(3)));
-    const uint64_t blockBytes = (GetParam() ? 200ULL : 100ULL) * 1024 * 1024 + 64;
+    const uint64_t blockBytes = param.blockDataSize + 64;
     EXPECT_EQ(Helper::GetDbiRecordMemSize(ProfDBIType::MEMORY_CHART, 7), blockBytes * 3);
     EXPECT_EQ(blocks, 7U);
 }
 
 TEST_P(DbiBufferSizeTest, explicit_memory_chart_core_count_skips_runtime_query)
 {
-    MOCKER_CPP(&DeviceContext::IsAscend950).expects(once()).will(returnValue(GetParam()));
+    const auto param = GetParam();
+    MOCKER_CPP(&DeviceContext::IsAscend950).expects(once()).will(returnValue(param.isA5));
+    MOCKER_CPP(&DeviceContext::IsAscend960).stubs().will(returnValue(param.isA6));
     MOCKER(GetCoreNumForDbi).expects(never());
-    const uint64_t blockBytes = (GetParam() ? 200ULL : 100ULL) * 1024 * 1024 + 64;
+    const uint64_t blockBytes = param.blockDataSize + 64;
     EXPECT_EQ(Helper::GetDbiRecordMemSize(ProfDBIType::MEMORY_CHART, 7, 5), blockBytes * 5);
 }
 
-INSTANTIATE_TEST_SUITE_P(ChipLayouts, DbiBufferSizeTest, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(ChipLayouts, DbiBufferSizeTest, testing::Values(
+    DbiBufferSizeCase{false, false, 100ULL * 1024 * 1024},
+    DbiBufferSizeCase{true, false, 200ULL * 1024 * 1024},
+    DbiBufferSizeCase{false, true, 200ULL * 1024 * 1024}));
 
 TEST_F(RuntimeHelpersTest, operand_buffer_size_includes_header_all_types_threads_and_gaps)
 {

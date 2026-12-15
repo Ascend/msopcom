@@ -27,14 +27,14 @@ constexpr uint64_t MAX_BLOCK = 108U; // 最大108个block
 constexpr uint64_t MAX_BLOCK_A6 = 160U; // A6按80个block、每个2个小核分配
 constexpr uint64_t SIMT_THREAD_GAP = 64U; // 每个SIMT thread间需要间隔64B
 constexpr uint32_t MAX_THREAD_NUM = 2048U; // SIMT thread个数
-// 每个 block 的数据区大小按芯片区分：带 SIMT 线程的芯片（A5）需要给每个线程预留独立分区，取 200MB；
+// 每个 block 的数据区大小按芯片区分：带 SIMT 线程的芯片（A5/A6）需要给每个线程预留独立分区，取 200MB；
 // 没有 SIMT 的芯片（A2/A3）只有一个 SIMD 分区，100MB 即可，避免占用过多显存。
 constexpr uint64_t MC_BLOCK_DATA_SIZE_SIMT = 200U * 1024 * 1024;
 constexpr uint64_t MC_BLOCK_DATA_SIZE_SIMD = 100U * 1024 * 1024;
 // 协议与主机缓冲的上界，取两者最大值
 constexpr uint64_t MC_MAX_BLOCK_DATA_SIZE = MC_BLOCK_DATA_SIZE_SIMT;
 // 设备桩按架构选择块大小；主机侧不能直接用这个常量，需按芯片运行期选择（见 GetMemoryChartBlockDataSize）
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3101 || __NPU_ARCH__ == 3510)
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3101 || __NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201)
 constexpr uint64_t MAX_BLOCK_DATA_SIZE = MC_BLOCK_DATA_SIZE_SIMT;
 #elif defined(__CCE_IS_AICORE__) && __CCE_IS_AICORE__ == 1
 constexpr uint64_t MAX_BLOCK_DATA_SIZE = MC_BLOCK_DATA_SIZE_SIMD;
@@ -44,9 +44,9 @@ constexpr uint64_t MAX_BLOCK_DATA_SIZE = MC_MAX_BLOCK_DATA_SIZE;
 constexpr uint64_t BLOCK_MEM_SIZE = MAX_BLOCK_DATA_SIZE + BLOCK_GAP; // 每个block占用内存大小
 
 // 主机侧按芯片选择 memory chart 每个 block 的数据区大小，必须与设备桩的编译期选择保持一致
-inline uint64_t GetMemoryChartBlockDataSize(bool isAscend950)
+inline uint64_t GetMemoryChartBlockDataSize(bool hasSimtHardware)
 {
-    return isAscend950 ? MC_BLOCK_DATA_SIZE_SIMT : MC_BLOCK_DATA_SIZE_SIMD;
+    return hasSimtHardware ? MC_BLOCK_DATA_SIZE_SIMT : MC_BLOCK_DATA_SIZE_SIMD;
 }
 constexpr char const *OPERAND_RECORD = "OperandRecord.bin";
 constexpr char const *WARP_TIMELINE = "WarpTimeline.bin";

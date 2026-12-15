@@ -779,10 +779,10 @@ bool DataCollectInDevice::InitMemoryChartLayout(
         ERROR_LOG("MemoryChart memInfo is null");
         return false;
     }
-    // 只有带 SIMT 的芯片（A5）才需要预留线程槽位；A2/A3 没有 SIMT，始终使用整块单槽。
-    // A5 上只有确认二进制不含 SIMT 才使用整块；含 SIMT 或识别失败一律保守分槽，
+    // 只有带 SIMT 的芯片（A5/A6）才需要预留线程槽位；A2/A3 没有 SIMT，始终使用整块单槽。
+    // A5/A6 上只有确认二进制不含 SIMT 才使用整块；含 SIMT 或识别失败一律保守分槽，
     // 保证普通 launch 内含 SIMT 区域时记录仍落在预留槽位内，不会漏记或越界。
-    const bool hasSimtHardware = DeviceContext::Local().IsAscend950();
+    const bool hasSimtHardware = DeviceContext::Local().IsAscend950() || DeviceContext::Local().IsAscend960();
     const uint64_t layoutId = (!hasSimtHardware || (simtScanKnown && !hasSimt)) ? 0U : MAX_THREAD_NUM;
     if (hasSimtHardware && !simtScanKnown) {
         WARN_LOG("MemoryChart simt scan unknown, use conservative layout with %lu slots",
@@ -818,7 +818,8 @@ void DataCollectInDevice::GenDBIData(uint64_t memSize, uint8_t *memInfo) {
     if (memSize == 0) {
         return;
     }
-    const uint64_t blockDataSize = GetMemoryChartBlockDataSize(DeviceContext::Local().IsAscend950());
+    const uint64_t blockDataSize = GetMemoryChartBlockDataSize(
+        DeviceContext::Local().IsAscend950() || DeviceContext::Local().IsAscend960());
     const uint64_t blockMemSize = blockDataSize + BLOCK_GAP;
     const uint64_t segmentArea = blockDataSize - sizeof(BlockHeader);
     if (memSize % blockMemSize != 0U) {
