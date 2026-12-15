@@ -74,7 +74,7 @@ constexpr uint32_t DBI_FLAG_BB_COUNT = 1U << static_cast<uint32_t>(ProfDBIType::
 constexpr uint32_t DBI_FLAG_WARP_TIMELINE = 1U << static_cast<uint32_t>(ProfDBIType::WARP_TIMELINE);
 
 enum class OperandType : uint8_t {
-    // 浮点数据类型 - 新增浮点类型必须添加在 DATA_FLOAT_MAX 之前
+    // 既有浮点类型范围；扩展浮点类型需在使用 DATA_FLOAT_MAX 的分类处显式处理。
     DATA_F16 = 0,
     DATA_F16X2,
     DATA_BF16,
@@ -92,7 +92,7 @@ enum class OperandType : uint8_t {
     DATA_HALF,
     DATA_F32,
     DATA_F32X2,
-    DATA_FLOAT_MAX = DATA_F32X2, // 浮点类型结束标记，添加新类型后需更新
+    DATA_FLOAT_MAX = DATA_F32X2, // 既有连续浮点区间的结束标记
 
     // 整数数据类型
     DATA_B4,
@@ -111,6 +111,9 @@ enum class OperandType : uint8_t {
     DATA_S64,
     DATA_SX32,
     DATA_ZX32,
+
+    // 追加扩展浮点类型，保留以上所有既有类型的数值。
+    DATA_HIF4,
 
     // 结束标记（非数据类型）
     END

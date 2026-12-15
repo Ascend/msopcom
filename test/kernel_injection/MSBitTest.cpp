@@ -21,10 +21,39 @@
 
 #include <gtest/gtest.h>
 #include "kernel_injection/include/MSBit.h"
+#include "include/opprof/DbiDefs.h"
 #include "mockcpp/mockcpp.hpp"
 #include "utils/FileSystem.h"
 
 using namespace std;
+
+TEST(MSBit, Hif4ExtendsOperandTypesWithoutRenumberingExistingSlots)
+{
+    EXPECT_EQ(static_cast<uint8_t>(OperandType::DATA_F32X2), 16U);
+    EXPECT_EQ(static_cast<uint8_t>(OperandType::DATA_B4), 17U);
+    EXPECT_EQ(static_cast<uint8_t>(OperandType::DATA_S8), 27U);
+    EXPECT_EQ(static_cast<uint8_t>(OperandType::DATA_ZX32), 32U);
+    EXPECT_EQ(static_cast<uint8_t>(OperandType::DATA_HIF4), 33U);
+    EXPECT_EQ(static_cast<uint8_t>(OperandType::END), 34U);
+}
+
+TEST(MSBit, A6MmadInstructionIdsMatchCompilerContract)
+{
+    const InstrType ids[] = {InstrType::MAD_U8, InstrType::MAD_S8S4_C310,
+        InstrType::MAD_F16S4_C310, InstrType::MAD_F16S8_C310, InstrType::MAD_F16E4M3_C310,
+        InstrType::MAD_F16E5M2_C310, InstrType::MAD_BF16S4_C310, InstrType::MAD_BF16S8_C310,
+        InstrType::MAD_BF16E4M3_C310, InstrType::MAD_BF16E5M2_C310,
+        InstrType::MAD_MX_E4M3_E1M2X2, InstrType::MAD_MX_E4M3_E2M1X2,
+        InstrType::MAD_MX_E5M2_E1M2X2, InstrType::MAD_MX_E5M2_E2M1X2,
+        InstrType::MAD_MX_HIF4X2_HIF4X2, InstrType::MAD_MX_E4M3_HIF4X2,
+        InstrType::MAD_MX_E5M2_HIF4X2, InstrType::MAD_MX_F16_E2M1X2,
+        InstrType::MAD_MX_BF16_E2M1X2};
+    for (uint32_t i = 0; i < 19; ++i) {
+        EXPECT_EQ(static_cast<uint32_t>(ids[i]), 491U + i);
+    }
+    EXPECT_EQ(static_cast<uint32_t>(InstrType::SCATTER_UB_TO_OUT_U64), 490U);
+    EXPECT_EQ(static_cast<uint32_t>(InstrType::MAX), 510U);
+}
 
 extern "C" {
 void MSBitStart(const char *output, uint16_t length, const char *archName);
