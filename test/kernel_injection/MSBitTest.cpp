@@ -52,7 +52,11 @@ TEST(MSBit, A6MmadInstructionIdsMatchCompilerContract)
         EXPECT_EQ(static_cast<uint32_t>(ids[i]), 491U + i);
     }
     EXPECT_EQ(static_cast<uint32_t>(InstrType::SCATTER_UB_TO_OUT_U64), 490U);
-    EXPECT_EQ(static_cast<uint32_t>(InstrType::MAX), 510U);
+    EXPECT_EQ(static_cast<uint32_t>(InstrType::SCALAR_ATOM_U32_A6), 540U);
+    EXPECT_EQ(static_cast<uint32_t>(InstrType::SCALAR_ATOM_S64_A6), 543U);
+    EXPECT_EQ(static_cast<uint32_t>(InstrType::DC_PRELOAD_A6), 549U);
+    EXPECT_EQ(static_cast<uint32_t>(InstrType::DC_PRELOADI_A6), 550U);
+    EXPECT_EQ(static_cast<uint32_t>(InstrType::MAX), 551U);
 }
 
 extern "C" {
