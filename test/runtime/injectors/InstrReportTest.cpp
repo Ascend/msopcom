@@ -475,6 +475,9 @@ TEST_F(InstrReportTest, input_valid_soc_info_expect_correct_arch_name)
         {KernelType::MIX, "Ascend910B", "dav-c220"},
         {KernelType::AIVEC, "Ascend310P", "dav-m200-vec"},
         {KernelType::MIX, "Ascend310P", "dav-m200"},
+        {KernelType::AIVEC, "Ascend960DT_968B7", "dav-920r1-vec"},
+        {KernelType::AICUBE, "Ascend960DT_968B7", "dav-920r1-cube"},
+        {KernelType::MIX, "Ascend960DT_968B7", "dav-920r1"},
     };
     for (const auto &[kernelType, soc, expect]: testCases) {
         string answer = GetArchName(kernelType, soc);
@@ -491,6 +494,7 @@ TEST_F(InstrReportTest, input_invalid_soc_info_expect_correct_arch_name)
         {KernelType::MIX, "Ascend910", ""},
         {KernelType::AICUBE, "Ascend310P", ""},
         {KernelType::MIX, "Ascend310", ""},
+        {KernelType::AIVEC, "Ascend960PR", ""},
     };
     for (const auto &[kernelType, soc, expect]: testCases) {
         string answer = GetArchName(kernelType, soc);

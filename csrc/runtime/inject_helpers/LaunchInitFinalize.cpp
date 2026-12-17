@@ -98,7 +98,11 @@ inline bool IsC310Arch(DeviceType deviceType) {
 
 inline bool HasSubBlocks(DeviceType deviceType) { return IsC220Arch(deviceType) || IsC310Arch(deviceType); }
 
-inline bool SupportSimt(DeviceType deviceType) { return IsC310Arch(deviceType); }
+inline bool SupportSimt(DeviceType deviceType) {
+    return IsC310Arch(deviceType) ||
+        (deviceType > DeviceType::ASCEND_960_START && deviceType < DeviceType::ASCEND_960_END &&
+            DeviceContext::Local().GetSocVersion().find("Ascend960DT") == 0);
+}
 
 inline bool IsSimtLaunchCallStack()
 {

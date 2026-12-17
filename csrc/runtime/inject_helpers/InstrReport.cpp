@@ -113,7 +113,7 @@ std::string GetArchName(KernelType kernelType, const std::string &socVersion)
         }
     }
 
-    if (socVersion.find("Ascend960") != std::string::npos) {
+    if (socVersion.find("Ascend960DT") != std::string::npos) {
         switch (kernelType) {
             case KernelType::AIVEC:
                 return "dav-920r1-vec";
