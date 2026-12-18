@@ -15,10 +15,12 @@
  * ------------------------------------------------------------------------- */
 
 #include <sstream>
+#include <mutex>
 
 #define private public
 #define protected public
 #include "runtime/inject_helpers/ProfTask.h"
+#include "runtime/inject_helpers/DeviceContext.h"
 #undef private
 #undef protected
 
@@ -31,7 +33,6 @@
 #include <gtest/gtest.h>
 #include <sys/socket.h>
 #include "runtime/inject_helpers/KernelContext.h"
-#include "runtime/inject_helpers/DeviceContext.h"
 #include "runtime/RuntimeOrigin.h"
 #include "utils/FileSystem.h"
 #include "utils/InjectLogger.h"
@@ -52,6 +53,39 @@ int g_halApiVersion = 0;
 drvError_t g_halApiVersionRet = DRV_ERROR_NONE;
 uint32_t g_instrConfigSize = 0;
 bool g_reportDataLoss = false;
+std::vector<unsigned int> g_startedInstrChannels;
+
+class ScopedProfConfigRestore {
+public:
+    ScopedProfConfigRestore() : config_(ProfConfig::Instance().GetConfig()) {}
+    ~ScopedProfConfigRestore() { ProfConfig::Instance().Init(config_); }
+
+private:
+    MessageOfProfConfig config_;
+};
+
+class ScopedDeviceContextRestore {
+public:
+    explicit ScopedDeviceContextRestore(DeviceContext &context)
+        : context_(context), socVersion_(context.socVersion_), deviceId_(context.devId_),
+          visibleDeviceId_(context.visibleDevId_) {}
+    ~ScopedDeviceContextRestore() {
+        context_.socVersion_ = socVersion_;
+        context_.devId_ = deviceId_;
+        context_.visibleDevId_ = visibleDeviceId_;
+    }
+
+private:
+    DeviceContext &context_;
+    std::string socVersion_;
+    int32_t deviceId_;
+    int32_t visibleDeviceId_;
+};
+
+int CaptureInstrChannelsStub(unsigned int, unsigned int channel, prof_start_para_t *) {
+    g_startedInstrChannels.push_back(channel);
+    return 0;
+}
 
 drvError_t HalGetApiVersionStub(int *halApiVersion)
 {
@@ -113,6 +147,25 @@ void CheckInstrConfigForHalVersion(drvError_t ret, int halApiVersion, uint32_t e
 }
 } // namespace
 
+TEST(ProfTask, ascend960_uses_aic_and_one_aiv_per_group) {
+    GlobalMockObject::verify();
+    ScopedProfConfigRestore restoreConfig;
+    ScopedDeviceContextRestore restoreDevice(DeviceContext::Local());
+    MessageOfProfConfig config{};
+    ProfConfig::Instance().Init(config);
+    ProfConfig::Instance().profConfig_.dbiFlag = DBI_FLAG_INSTR_PROF_END;
+    DeviceContext::Local().SetDeviceId(1);
+    DeviceContext::Local().SetSocVersion("Ascend960DT_961BY");
+    auto task = ProfTaskFactory::Create();
+    g_startedInstrChannels.clear();
+    MOCKER(halGetAPIVersionOrigin).stubs().will(returnValue(DRV_ERROR_RESERVED));
+    MOCKER(prof_drv_start_origin).stubs().will(invoke(CaptureInstrChannelsStub));
+    ASSERT_TRUE(task->Start(0, false));
+    const std::vector<unsigned int> expected{11, 12, 14, 15, 17, 18, 20, 21, 23, 24, 26, 27};
+    EXPECT_EQ(g_startedInstrChannels, expected);
+    GlobalMockObject::verify();
+}
+
 /**
 /* | 用例集 | ProfTask
 /* |测试函数| ProfTaskFactory::Create()
@@ -157,15 +210,21 @@ TEST(ProfTask, start_prof_task_910B_success)
 
 TEST(ProfTask, start_prof_task_910B_basic_info_success)
 {
+    ScopedProfConfigRestore restoreConfig;
+    ScopedDeviceContextRestore restoreDevice(DeviceContext::Local());
+    MessageOfProfConfig config{};
+    ProfConfig::Instance().Init(config);
     DeviceContext::Local().SetDeviceId(0);
     DeviceContext::Local().SetSocVersion("Ascend910B");
     std::unique_ptr<ProfTask> task1 = ProfTaskFactory::Create();
+    ASSERT_TRUE(task1 != nullptr);
     task1->profTaskConfig_.aicPmu[0] = 0;
     task1->profTaskConfig_.aivPmu[0] = 0;
-    ASSERT_TRUE(task1 != nullptr);
+    MOCKER(&KernelContext::GetMC2Flag).stubs().will(returnValue(false));
     MOCKER(prof_drv_start_origin)
-            .expects(exactly(1))
-            .will(returnValue(0));
+        // With no next replay, FFTS and STARS are both started.
+        .expects(exactly(2))
+        .will(returnValue(0));
     ASSERT_TRUE(task1->Start(0, false));
     GlobalMockObject::verify();
 }
@@ -333,8 +392,7 @@ TEST(ProfTask, prof_task_channel_read_write_success)
     GlobalMockObject::verify();
 }
 
-TEST(ProfTask, instr_prof_channels_follow_a5_a6_vector_core_topology)
-{
+TEST(ProfTask, instr_prof_channels_follow_a5_a6_vector_core_topology) {
     const std::vector<std::pair<std::string, std::vector<InstrChannel>>> platformChannels = {
         {"Ascend950PR_9589",
             {InstrChannel::GROUP0_AIC, InstrChannel::GROUP0_AIV0, InstrChannel::GROUP0_AIV1, InstrChannel::GROUP1_AIC,
@@ -364,7 +422,10 @@ TEST(ProfTask, instr_prof_channels_follow_a5_a6_vector_core_topology)
 
         for (InstrChannel channel : channels) {
             const unsigned int channelId = static_cast<unsigned int>(channel);
-            MOCKER(prof_drv_start_origin).expects(exactly(2)).with(any(), mirror(channelId), any()).will(returnValue(0));
+            MOCKER(prof_drv_start_origin)
+                .expects(exactly(2))
+                .with(any(), mirror(channelId), any())
+                .will(returnValue(0));
             MOCKER(prof_stop_origin).expects(exactly(2)).with(any(), mirror(channelId)).will(returnValue(0));
         }
         if (socVersion == "Ascend960DT_966B8") {

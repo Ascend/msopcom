@@ -16,6 +16,8 @@
 
 #include "DeviceAttr.h"
 
+#include <limits>
+
 #include "acl_rt_impl/AscendclImplOrigin.h"
 
 namespace {
@@ -50,11 +52,9 @@ bool QueryAttribute(int32_t devId, aclrtDevAttr attr, int64_t &value) {
 
 namespace DeviceAttr {
 
-bool QueryNpuArch(int32_t devId, int64_t &arch) { return QueryAttribute(devId, ACL_DEV_ATTR_NPU_ARCH, arch); }
-
 bool QueryAicoreCoreNum(int32_t devId, uint32_t &coreNum) {
     int64_t value = 0;
-    if (!QueryAttribute(devId, ACL_DEV_ATTR_AICORE_CORE_NUM, value)) {
+    if (!QueryAttribute(devId, ACL_DEV_ATTR_AICORE_CORE_NUM, value) || value > std::numeric_limits<uint32_t>::max()) {
         return false;
     }
     coreNum = static_cast<uint32_t>(value);

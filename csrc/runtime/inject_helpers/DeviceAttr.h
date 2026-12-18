@@ -31,13 +31,6 @@
  */
 namespace DeviceAttr {
 
-/// NPU_ARCH 架构号
-constexpr int64_t NPU_ARCH_C220 = 2201; // 910B / 910_93 系（c220）
-constexpr int64_t NPU_ARCH_C310 = 3510; // 950 系（c310）
-
-/// 查询设备 NPU_ARCH 架构号
-bool QueryNpuArch(int32_t devId, int64_t &arch);
-
 /// 查询设备 AI Core 数量
 bool QueryAicoreCoreNum(int32_t devId, uint32_t &coreNum);
 

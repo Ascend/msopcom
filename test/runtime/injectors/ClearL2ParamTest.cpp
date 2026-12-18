@@ -392,6 +392,15 @@ TEST_F(ClearL2ParamTest, unknown_soc_queries_target_device_and_aligns_tiling) {
         (std::vector<aclrtDevAttr>{ACL_DEV_ATTR_L2_CACHE_SIZE, ACL_DEV_ATTR_AICORE_CORE_NUM}), observed_.attributes);
 }
 
+TEST_F(ClearL2ParamTest, unknown_960_soc_queries_target_device_and_aligns_tiling) {
+    MOCKER(&aclrtGetDeviceInfoImplOrigin).expects(exactly(2)).will(invoke(QueryTargetAttribute));
+    Replay("Ascend960DT_96Z9X");
+    ExpectPrepared(5033472, 20);
+    EXPECT_EQ(
+        (std::vector<aclrtDevAttr>{ACL_DEV_ATTR_L2_CACHE_SIZE, ACL_DEV_ATTR_AICORE_CORE_NUM}), observed_.attributes);
+    EXPECT_EQ(0U, observed_.prefetchCalls);
+}
+
 TEST_F(ClearL2ParamTest, aligned_dynamic_tiling_does_not_add_an_extra_tile) {
     observed_.l2Bytes = 10240;
     MOCKER(&aclrtGetDeviceInfoImplOrigin).expects(exactly(2)).will(invoke(QueryTargetAttribute));

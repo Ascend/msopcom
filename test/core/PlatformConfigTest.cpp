@@ -53,7 +53,7 @@ TEST_F(SocFallbackTest, denylist_blocks_fallback_but_preserves_exact_soc) {
     EXPECT_EQ(DeviceType::ASCEND_910B3, GetDeviceTypeBySocVersion("Ascend910B3"));
     EXPECT_EQ(ChipProductType::ASCEND910B4, GetProductTypeBySocVersion("Ascend910B4"));
     EXPECT_EQ(DeviceType::ASCEND_910B4, GetDeviceTypeBySocVersion("Ascend910B4"));
-    for (const auto *soc : {"Ascend910B9999", "Ascend910B9", "Ascend950PR_958x"}) {
+    for (const auto *soc : {"Ascend910B9999", "Ascend910B9", "Ascend950PR_958x", "Ascend960DT_96Z9X"}) {
         SCOPED_TRACE(soc);
         EXPECT_EQ(ChipProductType::UNKNOWN_PRODUCT_TYPE, GetProductTypeBySocVersion(soc));
         EXPECT_EQ(DeviceType::INVALID, GetDeviceTypeBySocVersion(soc));

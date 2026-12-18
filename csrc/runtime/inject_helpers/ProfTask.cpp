@@ -162,8 +162,7 @@ struct InstrProfChnInfo {
 class ProfTaskOfA5 : public ProfTask {
 public:
     ProfTaskOfA5(const MessageOfProfConfig &profTaskConfig, uint32_t deviceId, bool includeAiv1 = true)
-        : ProfTask(profTaskConfig, deviceId)
-    {
+        : ProfTask(profTaskConfig, deviceId) {
         instrProfChn_ = {
             {InstrChannel::GROUP0_AIC, {InstrProfGrpType::AIC, InstrProfGrpId::GROUP0}},
             {InstrChannel::GROUP0_AIV0, {InstrProfGrpType::AIV0, InstrProfGrpId::GROUP0}},
@@ -1034,7 +1033,7 @@ std::unique_ptr<ProfTask> ProfTaskFactory::Create()
         taskPtr = std::unique_ptr<ProfTaskOfA5>{
             new ProfTaskOfA5(ProfConfig::Instance().GetConfig(), deviceId)};
     } else if (StartsWith(socVersion, "Ascend960")) {
-        // A6 has one Vector core, so collect only AIC and AIV0 channels.
+        // Preliminary A6 mapping: reuse A5 group and channel IDs, without AIV1.
         taskPtr = std::unique_ptr<ProfTaskOfA5>{new ProfTaskOfA5(ProfConfig::Instance().GetConfig(), deviceId, false)};
     } else {
         taskPtr = std::unique_ptr<ProfTask>{
