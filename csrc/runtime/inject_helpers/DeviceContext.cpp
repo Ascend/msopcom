@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "acl_rt_impl/AclRuntimeConfig.h"
+#include "ascendcl/AscendclOrigin.h"
 #include "utils/InjectLogger.h"
 #include "core/FuncSelector.h"
 #include "core/PlatformConfig.h"
@@ -147,6 +148,34 @@ int32_t DeviceContext::GetRunningDeviceId()
     int32_t runningDeviceId = deviceId;
     ConvertToVisibleDeviceIdIfPossible(runningDeviceId);
     return runningDeviceId;
+}
+
+int32_t DeviceContext::GetRunningLogicDeviceId()
+{
+    int32_t deviceId = -1;
+    const aclError ret = aclrtGetDeviceImplOrigin(&deviceId);
+    if (ret != ACL_SUCCESS) {
+        DEBUG_LOG("Get running device id failed, ret: %d.", static_cast<int32_t>(ret));
+        return -1;
+    }
+    ConvertToVisibleDeviceIdIfPossible(deviceId);
+    return deviceId;
+}
+
+int32_t DeviceContext::GetRunningPhysicalDeviceId()
+{
+    const int32_t logicDeviceId = GetRunningLogicDeviceId();
+    if (logicDeviceId < 0) {
+        return -1;
+    }
+    int32_t physicalDeviceId = -1;
+    const aclError ret = aclrtGetPhyDevIdByLogicDevIdOrigin(logicDeviceId, &physicalDeviceId);
+    if (ret != ACL_SUCCESS) {
+        DEBUG_LOG("Get physical device id from logic device %d failed, ret: %d.",
+            logicDeviceId, static_cast<int32_t>(ret));
+        return -1;
+    }
+    return physicalDeviceId;
 }
 
 // 查询默认 Context 的引用是否已全部释放；仍有引用时调用方不撤销设备内存与映射记录

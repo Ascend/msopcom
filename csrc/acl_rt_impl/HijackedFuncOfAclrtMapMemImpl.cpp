@@ -19,6 +19,10 @@
 #include "HijackedFunc.h"
 #include "runtime/inject_helpers/MemoryDataCollect.h"
 #include "acl_rt_impl/AscendclImplOrigin.h"
+#include "runtime/inject_helpers/GmAllocHook.h"
+#include "runtime/inject_helpers/GmPhysicalRegistry.h"
+#include "runtime/inject_helpers/DeviceContext.h"
+#include "runtime/inject_helpers/GmMemHandleView.h"
 
 HijackedFuncOfAclrtMapMemImpl::HijackedFuncOfAclrtMapMemImpl()
     : HijackedFuncType(AclRuntimeLibName(), "aclrtMapMemImpl") {}
@@ -28,12 +32,25 @@ void HijackedFuncOfAclrtMapMemImpl::Pre(void *virPtr, size_t size, size_t offset
 {
     this->virPtr_ = virPtr;
     this->size_ = size;
+    this->handle_ = handle;
+    this->offset_ = offset;
 }
 
 aclError HijackedFuncOfAclrtMapMemImpl::Post(aclError ret)
 {
     if (ret == ACL_SUCCESS) {
         RecordMemoryMapping(virPtr_, size_, MemInfoSrc::ACL);
+        if (handle_ != nullptr && GmAllocHook::ShouldTrackGmAlloc()) {
+            const uint64_t object = reinterpret_cast<uint64_t>(handle_);
+            int32_t owner = GmPhysicalRegistry::Instance().Resolve(object, offset_, size_);
+            int32_t mappingDeviceId = GmDeviceQuery::MappingDeviceId(virPtr_, handle_);
+            if (owner < 0) owner = GmDeviceQuery::OwnerDeviceId(handle_);
+            if (mappingDeviceId < 0) mappingDeviceId = DeviceContext::GetRunningLogicDeviceId();
+            GmAllocHook::RecordBackendEvent("MALLOC_MAP", object, reinterpret_cast<uint64_t>(virPtr_), size_, offset_,
+                                            -1, -1, "aclrtMapMemImpl");
+            GmAllocHook::RecordMapEvent("MAP_OBJECT", object, reinterpret_cast<uint64_t>(virPtr_), size_, offset_,
+                                        owner, mappingDeviceId, "aclrtMapMemImpl");
+        }
     }
     return ret;
 }

@@ -23,12 +23,16 @@
 void AscendclOriginCtor() {
     REGISTER_LIBRARY("ascendcl");
     REGISTER_FUNCTION("ascendcl", aclrtGetUserDevIdByPhyDevId);
+    REGISTER_FUNCTION("ascendcl", aclrtGetPhyDevIdByLogicDevId);
     REGISTER_FUNCTION("ascendcl", aclrtSetOpExecuteTimeOut);
     REGISTER_FUNCTION("ascendcl", aclrtCreateEvent);
     REGISTER_FUNCTION("ascendcl", aclrtStreamWaitEvent);
     REGISTER_FUNCTION("ascendcl", aclrtRecordEvent);
     REGISTER_FUNCTION("ascendcl", aclrtResetEvent);
     REGISTER_FUNCTION("ascendcl", aclrtDestroyEvent);
+    REGISTER_FUNCTION("ascendcl", aclrtMemImportFromShareableHandleV2);
+    REGISTER_FUNCTION("ascendcl", aclrtMemGetAllocationPropertiesFromHandle);
+    REGISTER_FUNCTION("ascendcl", aclrtPointerGetAttributes);
 }
 
 aclError aclrtGetUserDevIdByPhyDevIdOrigin(int32_t phyDeviceId, int32_t *userDeviceId) {
@@ -36,6 +40,10 @@ aclError aclrtGetUserDevIdByPhyDevIdOrigin(int32_t phyDeviceId, int32_t *userDev
     const auto function = reinterpret_cast<decltype(&aclrtGetUserDevIdByPhyDevIdOrigin)>(
         GET_FUNCTION("ascendcl", "aclrtGetUserDevIdByPhyDevId"));
     return function == nullptr ? ACL_ERROR_INTERNAL_ERROR : function(phyDeviceId, userDeviceId);
+}
+
+aclError aclrtGetPhyDevIdByLogicDevIdOrigin(const int32_t logicDevId, int32_t *const phyDevId) {
+    LOAD_FUNCTION_BODY("ascendcl", aclrtGetPhyDevIdByLogicDevId, logicDevId, phyDevId);
 }
 
 aclError aclrtSetOpExecuteTimeOutOrigin(uint32_t timeout) {
@@ -57,3 +65,11 @@ aclError aclrtResetEventOrigin(aclrtEvent event, aclrtStream stream) {
 }
 
 aclError aclrtDestroyEventOrigin(aclrtEvent event) { LOAD_FUNCTION_BODY("ascendcl", aclrtDestroyEvent, event); }
+
+aclError aclrtMemGetAllocationPropertiesFromHandleOrigin(aclrtDrvMemHandle handle, GmAclPhysicalMemProp* prop) {
+    LOAD_FUNCTION_BODY("ascendcl", aclrtMemGetAllocationPropertiesFromHandle, handle, prop);
+}
+
+aclError aclrtPointerGetAttributesOrigin(const void *ptr, GmAclPtrAttributes *attributes) {
+    LOAD_FUNCTION_BODY("ascendcl", aclrtPointerGetAttributes, ptr, attributes);
+}

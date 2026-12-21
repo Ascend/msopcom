@@ -35,6 +35,7 @@
 #include "hccl/HijackedFunc.h"
 #include "hccl/HcclOrigin.h"
 #include "ascendcl/AscendclOrigin.h"
+#include "ascendcl/HijackedFunc.h"
 #include "profapi/HijackedFunc.h"
 #include "camodel/Camodel.h"
 #include "core/HijackedLayerManager.h"
@@ -43,6 +44,7 @@
 #include "profapi/ProfOriginal.h"
 #include "ascend_hal/AscendHalOrigin.h"
 #include "profapi/RegisterMsopprofProfileCallback.h"
+#include "runtime/inject_helpers/GmAllocTracker.h"
 static bool g_isCtorDone = false;
 
 #define PRINT_ENTER_INSTRUMENTOR DEBUG_LOG("enter %s", __FUNCTION__)
@@ -88,6 +90,10 @@ void RegisterAscendCl()
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtFreeWithDevSyncImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtMapMemImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtUnmapMemImpl);
+    REGISTER_FUNCTION(AclRuntimeLibName(), aclrtMallocPhysicalImpl);
+    REGISTER_FUNCTION(AclRuntimeLibName(), aclrtFreePhysicalImpl);
+    REGISTER_FUNCTION(AclRuntimeLibName(), aclrtReserveMemAddressImpl);
+    REGISTER_FUNCTION(AclRuntimeLibName(), aclrtReleaseMemAddressImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtGetDeviceImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtCreateContextImpl);
     REGISTER_FUNCTION(AclRuntimeLibName(), aclrtQueryDeviceStatusImpl);
@@ -199,6 +205,11 @@ void __attribute__ ((constructor)) HijackedCtor()
     }
     g_isCtorDone = true;
     RegisterMsopprofProfileCallback::Instance()->RegisterFuncMsprof();
+}
+
+void __attribute__ ((destructor)) HijackedDtor()
+{
+    GmAllocTracker::Instance().FlushToAllDirectory();
 }
 
 using namespace MstxAPI;
@@ -549,6 +560,47 @@ aclError aclrtUnmapMemImpl(void *virPtr)
     LayerGuard guard(HijackedLayerManager::Instance(), __func__);
     HijackedFuncOfAclrtUnmapMemImpl instance;
     return instance.Call(virPtr);
+}
+
+aclError aclrtMallocPhysicalImpl(void **devPtr, size_t size, const GmAclPhysicalMemProp *prop, uint64_t flags)
+{
+    PRINT_ENTER_INSTRUMENTOR;
+    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
+    HijackedFuncOfAclrtMallocPhysicalImpl instance;
+    return instance.Call(devPtr, size, prop, flags);
+}
+
+aclError aclrtFreePhysicalImpl(void *devPtr)
+{
+    PRINT_ENTER_INSTRUMENTOR;
+    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
+    HijackedFuncOfAclrtFreePhysicalImpl instance;
+    return instance.Call(devPtr);
+}
+
+aclError aclrtReserveMemAddressImpl(void **virPtr, size_t size, size_t alignment, void *expectPtr, uint64_t flags)
+{
+    PRINT_ENTER_INSTRUMENTOR;
+    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
+    HijackedFuncOfAclrtReserveMemAddressImpl instance;
+    return instance.Call(virPtr, size, alignment, expectPtr, flags);
+}
+
+aclError aclrtReleaseMemAddressImpl(void *virPtr)
+{
+    PRINT_ENTER_INSTRUMENTOR;
+    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
+    HijackedFuncOfAclrtReleaseMemAddressImpl instance;
+    return instance.Call(virPtr);
+}
+
+aclError aclrtMemImportFromShareableHandleV2(void* shareableHandle, aclrtMemSharedHandleType shareType,
+    uint64_t flags, aclrtDrvMemHandle* handle)
+{
+    PRINT_ENTER_INSTRUMENTOR;
+    LayerGuard guard(HijackedLayerManager::Instance(), __func__);
+    HijackedFuncOfAclrtMemImportFromShareableHandleV2 instance;
+    return instance.Call(shareableHandle, shareType, flags, handle);
 }
 
 aclError aclrtGetDeviceImpl(int32_t *deviceId)

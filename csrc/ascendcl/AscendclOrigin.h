@@ -29,6 +29,8 @@ void AscendclOriginCtor();
 // 将物理设备号转换为当前进程使用的设备号
 aclError aclrtGetUserDevIdByPhyDevIdOrigin(int32_t phyDeviceId, int32_t *userDeviceId);
 
+aclError aclrtGetPhyDevIdByLogicDevIdOrigin(const int32_t logicDevId, int32_t *const phyDevId);
+
 aclError aclrtSetOpExecuteTimeOutOrigin(uint32_t timeout);
 
 aclError aclrtCreateEventOrigin(aclrtEvent *event);
@@ -40,5 +42,9 @@ aclError aclrtRecordEventOrigin(aclrtEvent event, aclrtStream stream);
 aclError aclrtResetEventOrigin(aclrtEvent event, aclrtStream stream);
 
 aclError aclrtDestroyEventOrigin(aclrtEvent event);
+
+aclError aclrtMemGetAllocationPropertiesFromHandleOrigin(aclrtDrvMemHandle handle, GmAclPhysicalMemProp* prop);
+
+aclError aclrtPointerGetAttributesOrigin(const void *ptr, GmAclPtrAttributes *attributes);
 
 #endif // __ASCENDCL_ORIGIN_H__

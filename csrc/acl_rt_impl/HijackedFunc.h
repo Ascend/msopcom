@@ -291,6 +291,53 @@ public:
 private:
     void *virPtr_{nullptr};
     uint64_t size_{0};
+    aclrtDrvMemHandle handle_ {nullptr};
+    uint64_t offset_ {0};
+};
+
+class HijackedFuncOfAclrtMallocPhysicalImpl : public decltype(AscendclImpHijackedType(&aclrtMallocPhysicalImpl)) {
+public:
+    explicit HijackedFuncOfAclrtMallocPhysicalImpl();
+    ~HijackedFuncOfAclrtMallocPhysicalImpl() override = default;
+    void Pre(void **devPtr, size_t size, const GmAclPhysicalMemProp *prop, uint64_t flags) override;
+    aclError Post(aclError ret) override;
+
+private:
+    void **devPtr_{nullptr};
+    size_t size_{0};
+    int32_t physicalOwner_ {-1};
+};
+
+class HijackedFuncOfAclrtFreePhysicalImpl : public decltype(AscendclImpHijackedType(&aclrtFreePhysicalImpl)) {
+public:
+    explicit HijackedFuncOfAclrtFreePhysicalImpl();
+    ~HijackedFuncOfAclrtFreePhysicalImpl() override = default;
+    void Pre(void *devPtr) override;
+    aclError Post(aclError ret) override;
+
+private:
+    void *handle_ {nullptr};
+};
+
+class HijackedFuncOfAclrtReserveMemAddressImpl : public decltype(AscendclImpHijackedType(&aclrtReserveMemAddressImpl)) {
+public:
+    explicit HijackedFuncOfAclrtReserveMemAddressImpl();
+    void Pre(void **virPtr, size_t size, size_t alignment, void *expectPtr, uint64_t flags) override;
+    aclError Post(aclError ret) override;
+
+private:
+    void **virPtr_{nullptr};
+    size_t size_{0};
+};
+
+class HijackedFuncOfAclrtReleaseMemAddressImpl : public decltype(AscendclImpHijackedType(&aclrtReleaseMemAddressImpl)) {
+public:
+    explicit HijackedFuncOfAclrtReleaseMemAddressImpl();
+    void Pre(void *virPtr) override;
+    aclError Post(aclError ret) override;
+
+private:
+    void *virPtr_{nullptr};
 };
 
 class HijackedFuncOfAclrtIpcMemGetExportKeyImpl

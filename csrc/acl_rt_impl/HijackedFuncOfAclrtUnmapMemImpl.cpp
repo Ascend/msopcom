@@ -19,6 +19,7 @@
 #include "HijackedFunc.h"
 #include "acl_rt_impl/AscendclImplOrigin.h"
 #include "runtime/inject_helpers/MemoryDataCollect.h"
+#include "runtime/inject_helpers/GmAllocHook.h"
 
 HijackedFuncOfAclrtUnmapMemImpl::HijackedFuncOfAclrtUnmapMemImpl()
     : HijackedFuncType(AclRuntimeLibName(), "aclrtUnmapMemImpl") {}
@@ -33,6 +34,10 @@ aclError HijackedFuncOfAclrtUnmapMemImpl::Post(aclError ret)
     // 仅在解除映射成功后更新 sanitizer/profiler 记录；失败时保留原有记录。
     if (ret == ACL_SUCCESS) {
         RecordMemoryUnmapping(pointer_, MemInfoSrc::ACL);
+        if (GmAllocHook::ShouldTrackGmAlloc() && pointer_ != nullptr) {
+            GmAllocHook::RecordBackendEvent("UNMAP_OBJECT", 0, reinterpret_cast<uint64_t>(pointer_), 0, 0, -1, -1,
+                                            "aclrtUnmapMemImpl");
+        }
     }
     return ret;
 }

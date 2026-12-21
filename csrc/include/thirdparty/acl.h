@@ -194,6 +194,7 @@ static const int ACL_ERROR_RT_STREAM_SYNC_TIMEOUT = 507046;
 
 aclError aclrtSetDevice(int32_t deviceId);
 aclError aclrtGetUserDevIdByLogicDevId(const int32_t logicDevId, int32_t *const userDevid);
+aclError aclrtGetPhyDevIdByLogicDevId(const int32_t logicDevId, int32_t *const phyDevId);
 aclError aclrtCreateStream(aclrtStream *stream);
 aclError aclrtDestroyStream(aclrtStream stream);
 aclError aclrtResetDevice(int32_t devId);
@@ -270,6 +271,42 @@ aclError aclrtMemcpy2dAsyncImpl(void *dst, size_t dpitch, const void *src, size_
 aclError aclrtMemP2PMapImpl(void *devPtr, size_t size, int32_t dstDevId, uint64_t flags);
 aclError aclrtMapMemImpl(void *virPtr, size_t size, size_t offset, aclrtDrvMemHandle handle, uint64_t flags);
 aclError aclrtUnmapMemImpl(void *virPtr);
+
+typedef enum aclrtMemLocationType {
+    ACL_MEM_LOCATION_TYPE_HOST = 0, /**< reserved enum, current version not support */
+    ACL_MEM_LOCATION_TYPE_DEVICE,
+    ACL_MEM_LOCATION_TYPE_UNREGISTERED,
+    ACL_MEM_LOCATION_TYPE_MANAGED,
+    ACL_MEM_LOCATION_TYPE_HOST_NUMA = 4, /*alloc host memeory via NUMA ID */
+} aclrtMemLocationType;
+
+struct GmAclPhysicalMemProp {
+    int32_t handleType;
+    int32_t allocationType;
+    int32_t memAttr;
+    struct { uint32_t id; int32_t type; } location;
+    uint64_t reserve;
+};
+aclError aclrtMallocPhysicalImpl(void **devPtr, size_t size, const GmAclPhysicalMemProp *prop, uint64_t flags);
+aclError aclrtMemGetAllocationPropertiesFromHandle(aclrtDrvMemHandle handle, GmAclPhysicalMemProp* prop);
+#pragma pack(push, 4)
+struct GmAclPtrAttributes {
+    struct { uint32_t id; aclrtMemLocationType type; } location;
+    uint32_t pageSize;
+    void* hostPtr;
+    void* devicePtr;
+};
+#pragma pack(pop)
+aclError aclrtPointerGetAttributes(const void *ptr, GmAclPtrAttributes *attributes);
+aclError aclrtFreePhysicalImpl(void *devPtr);
+aclError aclrtReserveMemAddressImpl(void **virPtr, size_t size, size_t alignment, void *expectPtr, uint64_t flags);
+aclError aclrtReleaseMemAddressImpl(void *virPtr);
+typedef enum aclrtMemSharedHandleType {
+    ACL_MEM_SHARE_HANDLE_TYPE_DEFAULT = 0x1,
+    ACL_MEM_SHARE_HANDLE_TYPE_FABRIC = 0x2,
+} aclrtMemSharedHandleType;
+aclError aclrtMemImportFromShareableHandleV2(void* shareableHandle, aclrtMemSharedHandleType shareType,
+    uint64_t flags, aclrtDrvMemHandle* handle);
 
 aclError aclrtIpcMemGetExportKeyImpl(void *devPtr, size_t size, char *key, size_t len, uint64_t flag);
 aclError aclrtIpcMemImportByKeyImpl(void **devPtr, const char *key, uint64_t flag);

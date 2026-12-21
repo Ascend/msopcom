@@ -22,6 +22,9 @@ file(GLOB INJECTION_SRC
     HijackedFuncOfAclrtMemP2PMapImpl.cpp
     HijackedFuncOfAclrtMapMemImpl.cpp
     HijackedFuncOfAclrtUnmapMemImpl.cpp
+    HijackedFuncOfAclrtMallocPhysicalImpl.cpp
+    HijackedFuncOfAclrtFreePhysicalImpl.cpp
+    HijackedFuncOfAclrtVmAddressImpl.cpp
     HijackedFuncOfAclrtIpcMemGetExportKeyImpl.cpp
     HijackedFuncOfAclrtIpcMemImportByKeyImpl.cpp
     HijackedFuncOfAclrtIpcMemCloseImpl.cpp

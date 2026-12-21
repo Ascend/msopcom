@@ -54,6 +54,7 @@
 #include "profapi/ProfOriginal.h"
 #include "LaunchManager.h"
 #include "profapi/ProfInjectHelper.h"
+#include "runtime/inject_helpers/GmAllocTracker.h"
 
 using namespace std;
 
@@ -72,6 +73,38 @@ constexpr char const *MSOPPROF_OUTPUT_DUMP_PATH_ENV = "MSOPPROF_OUTPUT_DUMP_PATH
 constexpr char const *AICORE_KERNEL_NAME = "aicore_binary.o";
 std::atomic<bool> g_receiveSignal{false};
 std::once_flag g_sigRegFlag;
+
+bool IsOpprofDirNameForDump(const std::string &name)
+{
+    return name.size() >= 6 && name.rfind("OPPROF", 0) == 0;
+}
+
+std::string GetPathBaseName(const std::string &path)
+{
+    size_t pos = path.find_last_of("/\\");
+    return pos == std::string::npos ? path : path.substr(pos + 1);
+}
+
+std::string GetPathParent(const std::string &path)
+{
+    size_t pos = path.find_last_of("/\\");
+    return pos == std::string::npos ? "" : path.substr(0, pos);
+}
+
+std::string NormalizeOpprofShallowDumpDir(std::string path)
+{
+    while (!path.empty() && (path.back() == '\n' || path.back() == '\r')) {
+        path.pop_back();
+    }
+    std::string dir = path;
+    for (int depth = 0; depth < 24 && !dir.empty(); ++depth) {
+        if (IsOpprofDirNameForDump(GetPathBaseName(dir))) {
+            return JoinPath({dir, "dump"});
+        }
+        dir = GetPathParent(dir);
+    }
+    return path;
+}
 } // namespace
 
 class SimulatorLauncher {
@@ -266,6 +299,7 @@ private:
     bool IsReceiveSignal() const { return g_receiveSignal; }
     void LoadFrequency();
     void SaveBasicInfo();
+    void GmAllocTrackerDump() const;
     void WarmUp(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc) const;
     void WarmUp(rtStream_t stream, const std::function<bool(void)> &kernelLaunchFunc, uint16_t warmUpTimes) const;
     void WarmUp(const rtStream_t &stream, const aclmdlRI &modelRI) const;
@@ -1360,6 +1394,7 @@ bool DataCollectInDevice::ProfData(rtStream_t stream, const std::function<bool(v
     if (isRange) {
         INFO_LOG("Kernel will profiling on device %d, kernel: %s", deviceId_, kernelName_.c_str());
         SaveBasicInfo();
+        GmAllocTrackerDump();
         return true;
     }
     bool isMC2 = KernelContext::Instance().GetMC2Flag();
@@ -1384,6 +1419,7 @@ bool DataCollectInDevice::ProfData(rtStream_t stream, const std::function<bool(v
         if (!ProfConfig::Instance().IsAppReplay() || !ProfConfig::Instance().IsDbi()) {
             SaveBasicInfo();
         }
+        GmAllocTrackerDump();
     }
     if (ProfConfig::Instance().GetConfig().isDeviceToSimulator && !isMC2) {
         if (launchCtx_ != nullptr) {
@@ -1529,6 +1565,10 @@ void DataCollectInDevice::SaveBasicInfo() {
     outFile << "Has Simt=" << static_cast<int>(hasSimt_) << "\n";
     outFile.close();
     Chmod(basicInfoTxt, SAVE_DATA_FILE_AUTHORITY);
+}
+
+void DataCollectInDevice::GmAllocTrackerDump() const {
+    GmAllocTracker::Instance().DumpToDirectory(NormalizeOpprofShallowDumpDir(outputPath_));
 }
 
 void DataCollectInDevice::SaveFrequency(const string &outputPath) const {

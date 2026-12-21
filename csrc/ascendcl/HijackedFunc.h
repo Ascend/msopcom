@@ -28,4 +28,16 @@ template <> struct EmptyFuncError<aclError> {
     static constexpr aclError VALUE = ACL_ERROR_INTERNAL_ERROR;
 };
 
+class HijackedFuncOfAclrtMemImportFromShareableHandleV2
+    : public decltype(HijackedFuncHelper(&aclrtMemImportFromShareableHandleV2)) {
+public:
+    explicit HijackedFuncOfAclrtMemImportFromShareableHandleV2();
+    ~HijackedFuncOfAclrtMemImportFromShareableHandleV2() override = default;
+    void Pre(void* shareableHandle, aclrtMemSharedHandleType shareType, uint64_t flags, aclrtDrvMemHandle* handle) override;
+    aclError Post(aclError ret) override;
+
+private:
+    aclrtDrvMemHandle* handle_{nullptr};
+};
+
 #endif // __ASCENDCL_HIJACKED_FUNC_H__
