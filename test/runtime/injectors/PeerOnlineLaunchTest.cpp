@@ -430,3 +430,77 @@ TEST_F(PeerOnlineLaunch, C220And950VfSimtAndFusionLaunchLifecycle) {
         state.Apply(640, -1, PeerAccessOp::RESET);
     }
 }
+
+TEST_F(PeerOnlineLaunch, Ascend960UsesTwoSlotsAndEnablesSimt) {
+    struct SocVersionGuard {
+        std::string prev;
+        ~SocVersionGuard() { DeviceContext::Local().SetSocVersion(prev); }
+    } socGuard{DeviceContext::Local().GetSocVersion()};
+    DeviceContext::Local().SetSocVersion("Ascend960DT_966B8");
+    MOCKER(GetDeviceTypeBySocVersion)
+        .stubs()
+        .will(returnValue(DeviceType::ASCEND_960DT_966B8));
+    MOCKER(&SanitizerLaunchInit::InitKernelType).stubs().will(invoke(+[](SanitizerLaunchInit *self) {
+        self->kernelType_ = KernelType::MIX;
+    }));
+    // 全核检测：blockDim=3 展开为 6 槽且开启 SIMT
+    SanitizerConfig allCfg{};
+    allCfg.defaultCheck = true;
+    allCfg.raceCheck = true;
+    allCfg.cacheSize = 32;
+    allCfg.checkBlockId = CHECK_ALL_BLOCK;
+    MOCKER(&SanitizerConfigManager::GetConfig).stubs().will(returnValue(allCfg));
+    launch = SanitizerLaunchInit();
+    launch.Init(3);
+    auto *bytes = launch.Process();
+    ASSERT_NE(bytes, nullptr);
+    auto *head = reinterpret_cast<RecordGlobalHead *>(bytes);
+    EXPECT_TRUE(head->supportSimt);
+    EXPECT_EQ(head->kernelInfo.totalBlockDim, 6U);
+    EXPECT_EQ(head->kernelInfo.totalCacheSize, 6U * 32U);
+    DevMemManager::Instance().Free();
+
+    // 单核检测 checkBlockId=1：槽 2(AIV1) 和槽 3(AIC1) 分配 32MB，其余 4 槽各 1MB
+    GlobalMockObject::verify();
+    MOCKER(aclrtGetDeviceImplOrigin).stubs().will(invoke(Device));
+    MOCKER(aclrtMemcpyImplOrigin).stubs().will(invoke(Copy));
+    MOCKER(aclrtMemsetImplOrigin).stubs().will(invoke(Fill));
+    MOCKER(aclrtMallocImplOrigin).stubs().will(invoke(Allocate));
+    MOCKER(aclrtFreeImplOrigin).stubs().will(invoke(Release));
+    MOCKER(GetDeviceTypeBySocVersion)
+        .stubs()
+        .will(returnValue(DeviceType::ASCEND_960DT_966B8));
+    MOCKER(&SanitizerLaunchInit::InitKernelType).stubs().will(invoke(+[](SanitizerLaunchInit *self) {
+        self->kernelType_ = KernelType::MIX;
+    }));
+    SanitizerConfig singleCfg = allCfg;
+    singleCfg.checkBlockId = 1;
+    MOCKER(&SanitizerConfigManager::GetConfig).stubs().will(returnValue(singleCfg));
+    launch = SanitizerLaunchInit();
+    launch.Init(3);
+    bytes = launch.Process();
+    ASSERT_NE(bytes, nullptr);
+    head = reinterpret_cast<RecordGlobalHead *>(bytes);
+    EXPECT_TRUE(head->supportSimt);
+    EXPECT_EQ(head->kernelInfo.totalBlockDim, 6U);
+    EXPECT_EQ(head->kernelInfo.totalCacheSize, 2U * 32U + 4U * SINGLE_CHECK_OTHER_BLOCK_CACHE_SIZE);
+    // 逐槽校验：仅槽 2(AIV1) 和槽 3(AIC1) 获得完整 cacheSize 并初始化 SIMT 区域
+    const size_t smallSlot = head->offsetInfo.blockHeadSize + SINGLE_CHECK_OTHER_BLOCK_CACHE_SIZE * MB_TO_BYTES;
+    const size_t largeSlot = head->offsetInfo.blockHeadSize + 32U * MB_TO_BYTES;
+    std::vector<uint8_t> slotBuf(sizeof(RecordGlobalHead) + 4U * smallSlot + 2U * largeSlot, 0xa5);
+    ASSERT_TRUE(launch.BlockHeadsH2D(slotBuf.data()));
+    size_t offset = sizeof(RecordGlobalHead);
+    for (size_t b = 0; b < 6U; ++b) {
+        const bool isTarget = (b == 2U || b == 3U);
+        const auto *blkHead = reinterpret_cast<const RecordBlockHead *>(slotBuf.data() + offset);
+        EXPECT_EQ(blkHead->recordCount, 0U);
+        if (isTarget) {
+            EXPECT_EQ(slotBuf[offset + head->offsetInfo.simtErrorInfo.offset], 0U);
+        } else {
+            EXPECT_EQ(slotBuf[offset + head->offsetInfo.blockHeadSize], 0xa5U);
+        }
+        offset += isTarget ? largeSlot : smallSlot;
+    }
+    EXPECT_EQ(offset, slotBuf.size());
+    DevMemManager::Instance().Free();
+}

@@ -149,8 +149,8 @@ inline uint64_t GetAclDeviceMallocReportSize(size_t size, aclrtMemMallocPolicy p
     // Match the runtime's reported range, not the allocator's guarded size.
     constexpr uint64_t alignment = 32;
     const auto alignedSize = CeilByAlignSize<alignment>(size);
-    if (DeviceContext::Local().IsAscend950() || policy == ACL_MEM_MALLOC_HUGE1G_ONLY ||
-        policy == ACL_MEM_MALLOC_HUGE1G_ONLY_P2P) {
+    if (DeviceContext::Local().IsAscend950() || DeviceContext::Local().IsAscend960() ||
+        policy == ACL_MEM_MALLOC_HUGE1G_ONLY || policy == ACL_MEM_MALLOC_HUGE1G_ONLY_P2P) {
         return alignedSize;
     }
     return alignedSize + alignment;

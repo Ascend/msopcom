@@ -43,10 +43,11 @@ void HijackedFuncOfSetDevice::Pre(int32_t devId)
             return;
         }
         DEBUG_LOG("get soc version %.2048s with device id %d", socVersion_, this->devId_);
-        if (std::string(socVersion_).find("Ascend950") == std::string::npos) {
+        std::string soc(socVersion_);
+        if (soc.find("Ascend950") == std::string::npos && soc.find("Ascend960") == std::string::npos) {
             return;
         }
-        /// a5芯片需要修改simt warp stack size，保证动态插桩后算子能正常运行；
+        /// a5/a6芯片需要修改simt warp stack size，保证动态插桩后算子能正常运行；
         if (rtDeviceSetLimitOrigin(devId, RT_LIMIT_TYPE_SIMT_WARP_STACK_SIZE, 0x8000) != RT_ERROR_NONE) {
             ERROR_LOG("rtDeviceSetLimitOrigin call failed.");
         }

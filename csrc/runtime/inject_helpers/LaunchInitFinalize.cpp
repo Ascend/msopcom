@@ -96,12 +96,26 @@ inline bool IsC310Arch(DeviceType deviceType) {
     return deviceType > DeviceType::ASCEND_950_START && deviceType < DeviceType::ASCEND_950_END;
 }
 
-inline bool HasSubBlocks(DeviceType deviceType) { return IsC220Arch(deviceType) || IsC310Arch(deviceType); }
+inline bool IsAscend960Arch(DeviceType deviceType) {
+    return deviceType > DeviceType::ASCEND_960_START && deviceType < DeviceType::ASCEND_960_END;
+}
+
+inline bool HasSubBlocks(DeviceType deviceType) {
+    return IsC220Arch(deviceType) || IsC310Arch(deviceType) || IsAscend960Arch(deviceType);
+}
 
 inline bool SupportSimt(DeviceType deviceType) {
     return IsC310Arch(deviceType) ||
-        (deviceType > DeviceType::ASCEND_960_START && deviceType < DeviceType::ASCEND_960_END &&
+        (IsAscend960Arch(deviceType) &&
             DeviceContext::Local().GetSocVersion().find("Ascend960DT") == 0);
+}
+
+inline uint8_t GetVecSubBlockDim(DeviceType deviceType) {
+    return IsAscend960Arch(deviceType) ? A6_VEC_SUB_BLOCKDIM : C220_VEC_SUB_BLOCKDIM;
+}
+
+inline uint8_t GetMixSubBlockDim(DeviceType deviceType) {
+    return IsAscend960Arch(deviceType) ? A6_MIX_SUB_BLOCKDIM : C220_MIX_SUB_BLOCKDIM;
 }
 
 inline bool IsSimtLaunchCallStack()
@@ -126,7 +140,7 @@ inline bool AssignMemSize(RecordGlobalHead &head, uint64_t blockDim, DeviceType 
     uint64_t totalCacheSize{};
     uint64_t singleBlockSize = head.checkParms.cacheSize;
     if (HasSubBlocks(deviceType)) {
-        totalBlockDim = C220_MIX_SUB_BLOCKDIM * blockDim;
+        totalBlockDim = GetMixSubBlockDim(deviceType) * blockDim;
         const uint8_t vecCubeSum = 2;
         totalCacheSize = head.checkParms.checkBlockId == CHECK_ALL_BLOCK
             ? singleBlockSize * totalBlockDim
@@ -151,11 +165,16 @@ inline bool AssignMemSize(RecordGlobalHead &head, uint64_t blockDim, DeviceType 
 }
 
 inline bool IsTargetBlockIdx(int16_t checkBlockId, uint64_t blockIdx) {
+    if (checkBlockId < 0) {
+        return false;
+    }
     DeviceType deviceType = GetDeviceTypeBySocVersion(DeviceContext::Local().GetSocVersion());
     if (HasSubBlocks(deviceType)) {
-        uint64_t vecTargetBlockIdx =
-            checkBlockId / C220_VEC_SUB_BLOCKDIM * C220_MIX_SUB_BLOCKDIM + checkBlockId % C220_VEC_SUB_BLOCKDIM;
-        uint64_t cubeTargetBlockIdx = checkBlockId * C220_MIX_SUB_BLOCKDIM + C220_VEC_SUB_BLOCKDIM;
+        const uint64_t targetId = static_cast<uint64_t>(checkBlockId);
+        const uint8_t vecSub = GetVecSubBlockDim(deviceType);
+        const uint8_t mixSub = GetMixSubBlockDim(deviceType);
+        uint64_t vecTargetBlockIdx = targetId / vecSub * mixSub + targetId % vecSub;
+        uint64_t cubeTargetBlockIdx = targetId * mixSub + vecSub;
         return blockIdx == vecTargetBlockIdx || blockIdx == cubeTargetBlockIdx;
     } else {
         return blockIdx == static_cast<uint64_t>(checkBlockId);

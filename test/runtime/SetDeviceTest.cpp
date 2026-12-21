@@ -92,3 +92,23 @@ TEST(rtSetDevice, opprof_call_with_originfunc)
     instance.Call(devId);
     GlobalMockObject::verify();
 }
+
+TEST(rtSetDevice, sanitizer_call_pre_function_with_ascend960_expect_set_simt_stack_limit)
+{
+    MOCKER(IsSanitizer).stubs().will(returnValue(true));
+    MOCKER(IsOpProf).stubs().will(returnValue(false));
+    MOCKER(rtGetSocVersionOrigin).stubs().will(invoke(+[](char *version, uint32_t maxLen) -> rtError_t {
+        constexpr char soc[] = "Ascend960DT_9600";
+        for (size_t i = 0; i < sizeof(soc) && i < maxLen; ++i) {
+            version[i] = soc[i];
+        }
+        return RT_ERROR_NONE;
+    }));
+    MOCKER(rtDeviceSetLimitOrigin).expects(once()).will(returnValue(RT_ERROR_NONE));
+
+    int32_t devId = 0;
+    HijackedFuncOfSetDevice instance;
+    instance.Pre(devId);
+    ASSERT_EQ(instance.devId_, devId);
+    GlobalMockObject::verify();
+}

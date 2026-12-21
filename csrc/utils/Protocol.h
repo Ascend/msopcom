@@ -387,7 +387,8 @@ static_assert(sizeof(SimtRecordBlockHead) % 64UL == 0UL, "SimtRecordBlockHead si
 
 constexpr int64_t C220_A2_A3_MAXCORE_NUM = 75;
 constexpr int64_t C310_A5_MAXCORE_NUM = 108;  // A5(950): cube[0,17] + vec[18,53] + cube[54,71] + vec[72,107]
-constexpr int64_t MAX_AICORE_NUM = C310_A5_MAXCORE_NUM;  // 当前全芯片架构最大核数
+constexpr int64_t A6_MAXCORE_NUM = 160;       // A6(960): 最大 80 对 AI Core（1:1 配比，共 160 个物理小核）
+constexpr int64_t MAX_AICORE_NUM = A6_MAXCORE_NUM;  // 当前全芯片架构最大核数
 /// 后续更改该结构体需保证 securityVal 位于结构体的第一个元素：
 /// MemInfoIsInvalid 会将结构体指针头部的 8 个字节与 RECORD_HEAD_SECURITY_VALUE 做相等判断。
 struct RecordGlobalHeadImpl {

@@ -445,6 +445,10 @@ inline DeviceType GetDeviceTypeBySocVersion(const std::string &socVersion)
 constexpr uint8_t C220_VEC_SUB_BLOCKDIM = 2;
 constexpr uint8_t C220_CUBE_SUB_BLOCKDIM = 1;
 constexpr uint8_t C220_MIX_SUB_BLOCKDIM = C220_VEC_SUB_BLOCKDIM + C220_CUBE_SUB_BLOCKDIM;
+// A6(Ascend960) 硬件原生 1:1（1 个 AIVEC + 1 个 AICUBE），按 [AIV, AIC] 2 槽排布
+constexpr uint8_t A6_VEC_SUB_BLOCKDIM = 1;
+constexpr uint8_t A6_CUBE_SUB_BLOCKDIM = 1;
+constexpr uint8_t A6_MIX_SUB_BLOCKDIM = A6_VEC_SUB_BLOCKDIM + A6_CUBE_SUB_BLOCKDIM;
 
 // MB转换到字节换算单位
 constexpr uint64_t MB_TO_BYTES = 1024 * 1024UL;
