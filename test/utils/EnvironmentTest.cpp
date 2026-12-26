@@ -93,3 +93,17 @@ TEST(EnvironmentTest, get_soc_version_failed_due_to_regex_match_nothing)
     ASSERT_EQ(GetSocVersionFromEnvVar(socVersion), false);
     GlobalMockObject::verify();
 }
+
+TEST(EnvironmentTest, remove_env_by_key_strips_target_entry_only) {
+    std::vector<std::string> envs = {
+        "PATH=/usr/bin",
+        "ASCEND_RT_VISIBLE_DEVICES=1",
+        "ASCEND_RT_VISIBLE_DEVICES_EXTRA=keep",
+        "IS_SIMULATOR_ENV=true",
+    };
+    RemoveEnvByKey(envs, "ASCEND_RT_VISIBLE_DEVICES");
+    ASSERT_EQ(envs.size(), 3U);
+    EXPECT_EQ(envs[0], "PATH=/usr/bin");
+    EXPECT_EQ(envs[1], "ASCEND_RT_VISIBLE_DEVICES_EXTRA=keep");
+    EXPECT_EQ(envs[2], "IS_SIMULATOR_ENV=true");
+}

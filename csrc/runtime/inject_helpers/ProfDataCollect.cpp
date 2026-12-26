@@ -454,6 +454,7 @@ std::vector<std::string> SimulatorLauncher::SetEnvToSimu(const std::string &dump
     std::vector<std::string> outEnvs;
     RuntimeToTargetLib(env, env[CAMODEL_LOG_PATH_ENV], opprofInjectionLib_);
     JoinWithSystemEnv(env, outEnvs, true);
+    RemoveEnvByKey(outEnvs, "ASCEND_RT_VISIBLE_DEVICES");
     return outEnvs;
 }
 

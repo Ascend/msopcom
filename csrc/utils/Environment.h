@@ -21,6 +21,7 @@
 #include <map>
 #include <vector>
 void JoinWithSystemEnv(std::map<std::string, std::string> envs, std::vector<std::string> &outEnv, bool combineMode);
+void RemoveEnvByKey(std::vector<std::string> &envs, const std::string &key);
 bool GetAscendHomePath(std::string &ascendHomePath);
 bool GetSocVersionFromEnvVar(std::string &socVersion);
 #endif // __UTILS_ENVIRONMENT_H__

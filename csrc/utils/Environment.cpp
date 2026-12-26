@@ -15,6 +15,7 @@
  * ------------------------------------------------------------------------- */
 
 #include "Environment.h"
+#include <algorithm>
 #include <set>
 #include <unistd.h>
 #include <climits>
@@ -59,6 +60,16 @@ void JoinWithSystemEnv(std::map<std::string, std::string> envs,
         std::string envStr = pair.first + "=" + pair.second;
         outEnv.push_back(envStr);
     }
+}
+
+void RemoveEnvByKey(std::vector<std::string> &envs, const std::string &key) {
+    if (key.empty()) {
+        return;
+    }
+    const std::string prefix = key + "=";
+    envs.erase(std::remove_if(
+                   envs.begin(), envs.end(), [&prefix](const std::string &entry) { return StartsWith(entry, prefix); }),
+        envs.end());
 }
 
 bool GetAscendHomePath(std::string &ascendHomePath)
